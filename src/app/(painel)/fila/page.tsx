@@ -986,6 +986,31 @@ export default function FilaPage() {
                         <ArrowRight className="h-4 w-4" />
                       </button>
                     )}
+                    <button
+                      type="button"
+                      disabled={col.itens.length === 0 || movendoLote !== null}
+                      onClick={async () => {
+                        if (!window.confirm(`Limpar todas as ${col.itens.length} oferta(s) de "${col.titulo}"?`)) return;
+                        setMovendoLote(`limpar-${col.id}`);
+                        try {
+                          for (const item of col.itens) {
+                            await fetch(`/api/ofertas/${item.id}`, {
+                              method: "PATCH",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ status: "descartada" }),
+                            });
+                          }
+                          setAviso(`Fila "${col.titulo}" limpa (${col.itens.length} ofertas).`);
+                          await carregar();
+                        } finally {
+                          setMovendoLote(null);
+                        }
+                      }}
+                      title={`Limpar apenas ${col.titulo}`}
+                      className="grid h-7 w-7 place-items-center rounded-[7px] text-current transition hover:bg-black/25 disabled:cursor-not-allowed disabled:opacity-30"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
                   </div>
                   <span className="num display text-2xl font-extrabold leading-none">
                     {col.itens.length}

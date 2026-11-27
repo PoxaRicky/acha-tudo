@@ -145,6 +145,10 @@ export async function executarCicloAutomacao(forcar = false) {
 
   salvarConfigAutomacao({ ultimo_ciclo: new Date().toISOString() });
 
+  // Limpa ofertas aprovadas que passaram de 10 minutos na fila sem disparo
+  const limite10Min = new Date(Date.now() - 10 * 60_000).toISOString();
+  db.prepare("UPDATE ofertas SET status = 'descartada' WHERE status = 'aprovada' AND criado_em <= ?").run(limite10Min);
+
   let ofertasColetadas = 0;
   let monitoresChecados = 0;
   let alertasDisparados = 0;

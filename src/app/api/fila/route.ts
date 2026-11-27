@@ -4,6 +4,8 @@ import { getDb, getConfigOperacao } from "@/lib/db";
 
 async function _GET() {
   const db = getDb();
+  const limite10Min = new Date(Date.now() - 10 * 60_000).toISOString();
+  db.prepare("UPDATE ofertas SET status = 'descartada' WHERE status = 'aprovada' AND criado_em <= ?").run(limite10Min);
   const envios = db
     .prepare(`
       SELECT e.*, o.titulo as oferta_titulo, o.loja as oferta_loja, o.preco as oferta_preco
