@@ -242,7 +242,7 @@ export function extrairHashDedup(urlStr: string, tituloFallback = ""): string {
   if (loja === "shopee") {
     const m =
       urlStr.match(/-i\.(\d+)\.(\d+)/) ||
-      urlStr.match(/\/product\/(\d+)\/(\d+)/);
+      urlStr.match(/\/(?:product|opaanlp)\/(\d+)\/(\d+)/);
     if (m) return `shopee:${m[2]}`;
   }
 
@@ -436,6 +436,18 @@ export function converterLinkAfiliado(
     }
 
     if (loja === "shopee" && shp) {
+      const mShopee =
+        urlExpandida.match(/-i\.(\d+)\.(\d+)/) ||
+        urlExpandida.match(/\/(?:product|opaanlp)\/(\d+)\/(\d+)/);
+      if (mShopee) {
+        return {
+          urlAfiliado: `https://shopee.com.br/product/${mShopee[1]}/${mShopee[2]}?utm_source=${encodeURIComponent(
+            `an_${shp}`
+          )}&utm_medium=affiliates`,
+          loja,
+          convertido: true,
+        };
+      }
       u.searchParams.set("utm_source", `an_${shp}`);
       u.searchParams.set("utm_medium", "affiliates");
       return { urlAfiliado: u.toString(), loja, convertido: true };

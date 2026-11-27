@@ -99,14 +99,21 @@ export async function finalizarLinkAfiliado<
 >(conv: T, urlProduto: string): Promise<T> {
   if (conv.loja !== "shopee" || !credenciaisShopee()) return conv;
   let limpa = urlProduto;
-  try {
-    const u = new URL(urlProduto);
-    for (const p of ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term", "af_siteid", "sp_atk", "xptdk"]) {
-      u.searchParams.delete(p);
+  const mShopee =
+    urlProduto.match(/-i\.(\d+)\.(\d+)/) ||
+    urlProduto.match(/\/(?:product|opaanlp)\/(\d+)\/(\d+)/);
+  if (mShopee) {
+    limpa = `https://shopee.com.br/product/${mShopee[1]}/${mShopee[2]}`;
+  } else {
+    try {
+      const u = new URL(urlProduto);
+      for (const p of ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term", "af_siteid", "sp_atk", "xptdk", "mmp_pid", "uls_trackid", "gads_t_sig", "extraParams"]) {
+        u.searchParams.delete(p);
+      }
+      limpa = u.toString();
+    } catch {
+      /* usa como veio */
     }
-    limpa = u.toString();
-  } catch {
-    /* usa como veio */
   }
   const r = await gerarLinkCurtoShopee(limpa);
   return r.ok ? { ...conv, urlAfiliado: r.link, convertido: true } : conv;
