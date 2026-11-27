@@ -15,6 +15,7 @@
     "start": "next start",
     "start:lan": "next start -H 0.0.0.0",
     "tudo": "node scripts/tudo.mjs",
+    "tudo:prod": "node scripts/tudo.mjs --prod",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

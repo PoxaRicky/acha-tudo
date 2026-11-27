@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { gerarId, type Marca } from "@/lib/db";
+import { gerarId, userDbStorage, type Marca } from "@/lib/db";
 import { getDbV4 } from "@/lib/db-v4";
 import { parsearTextoOferta } from "@/lib/parser";
 import { jaExisteRecente } from "@/lib/coletor";
@@ -23,6 +23,12 @@ export async function POST(req: Request) {
   if (!autenticarApiV1(req).ok) {
     return NextResponse.json({ erro: "Token de API invalido ou ausente. Envie Authorization: Bearer po_live_..." }, { status: 401 });
   }
+  const uidInterno =
+    req.headers.get("x-pega-interno") === "1"
+      ? (req.headers.get("x-usuario-id") || "").trim() || null
+      : null;
+
+  return userDbStorage.run(uidInterno, async () => {
   const db = getDbV4();
   const body = (await req.json()) as {
     texto?: string;
@@ -92,4 +98,5 @@ export async function POST(req: Request) {
   const disparo = body.disparar ? await dispararOferta(id) : null;
   const oferta = db.prepare("SELECT * FROM ofertas WHERE id = ?").get(id);
   return NextResponse.json({ oferta, disparo }, { status: 201 });
+  });
 }

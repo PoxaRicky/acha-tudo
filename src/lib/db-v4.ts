@@ -46,6 +46,18 @@ export interface ConfigAutomacao {
   auto_aprovar_desconto_min: number;
   auto_aprovar_so_afiliado: boolean;
   ultimo_ciclo: string;
+  desconto_min_qualidade: number;
+  palavras_proibidas: string;
+  exigir_imagem: boolean;
+  respeitar_silencio: boolean;
+  janela_silencio_inicio: string;
+  janela_silencio_fim: string;
+  jitter_min_seg: number;
+  jitter_max_seg: number;
+  alerta_desconexao: boolean;
+  variar_copy: boolean;
+  destinos_grupos: string;
+  instancia_wa: string;
 }
 
 const inicializadosV4 = new WeakSet<object>();
@@ -79,6 +91,16 @@ export function getDbV4() {
       detalhe TEXT NOT NULL DEFAULT '',
       criado_em TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS cliques_ofertas (
+      id TEXT PRIMARY KEY,
+      oferta_id TEXT NOT NULL,
+      loja TEXT NOT NULL DEFAULT 'outra',
+      origem TEXT NOT NULL DEFAULT 'direto',
+      criado_em TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_cliques_oferta ON cliques_ofertas(oferta_id);
+    CREATE INDEX IF NOT EXISTS idx_cliques_criado ON cliques_ofertas(criado_em);
   `);
 
   try {
@@ -102,12 +124,24 @@ export function getConfigAutomacao(): ConfigAutomacao {
   return {
     ativo: lerCfg("auto_ativo", "false") === "true",
     intervalo_minutos: Math.max(1, Number(lerCfg("auto_intervalo_min", "5")) || 5),
-    disparar_aprovadas: lerCfg("auto_disparar_aprovadas", "false") === "true",
+    disparar_aprovadas: lerCfg("auto_disparar_aprovadas", "true") !== "false",
     coletar_rss: lerCfg("auto_coletar_rss", "true") !== "false",
     checar_monitores: lerCfg("auto_checar_monitores", "true") !== "false",
     auto_aprovar_desconto_min: Math.max(0, Number(lerCfg("auto_aprovar_desconto_min", "0")) || 0),
     auto_aprovar_so_afiliado: lerCfg("auto_aprovar_so_afiliado", "true") !== "false",
     ultimo_ciclo: lerCfg("auto_ultimo_ciclo", ""),
+    desconto_min_qualidade: Math.max(0, Number(lerCfg("auto_desconto_min_qualidade", "0")) || 0),
+    palavras_proibidas: lerCfg("auto_palavras_proibidas", ""),
+    exigir_imagem: lerCfg("auto_exigir_imagem", "false") === "true",
+    respeitar_silencio: lerCfg("auto_respeitar_silencio", "false") === "true",
+    janela_silencio_inicio: lerCfg("auto_janela_silencio_inicio", "23:00"),
+    janela_silencio_fim: lerCfg("auto_janela_silencio_fim", "07:00"),
+    jitter_min_seg: Math.max(0, Number(lerCfg("auto_jitter_min_seg", "12")) || 12),
+    jitter_max_seg: Math.max(0, Number(lerCfg("auto_jitter_max_seg", "35")) || 35),
+    alerta_desconexao: lerCfg("auto_alerta_desconexao", "true") !== "false",
+    variar_copy: lerCfg("auto_variar_copy", "true") !== "false",
+    destinos_grupos: lerCfg("auto_destinos_grupos", ""),
+    instancia_wa: lerCfg("auto_instancia_wa", "principal"),
   };
 }
 
@@ -131,6 +165,38 @@ export function salvarConfigAutomacao(parcial: Partial<ConfigAutomacao>): Config
     gravarCfg("auto_aprovar_so_afiliado", String(Boolean(parcial.auto_aprovar_so_afiliado)));
   }
   if (parcial.ultimo_ciclo !== undefined) gravarCfg("auto_ultimo_ciclo", parcial.ultimo_ciclo);
+  if (parcial.desconto_min_qualidade !== undefined) {
+    gravarCfg("auto_desconto_min_qualidade", String(Math.max(0, Math.min(95, Number(parcial.desconto_min_qualidade) || 0))));
+  }
+  if (parcial.palavras_proibidas !== undefined) {
+    gravarCfg("auto_palavras_proibidas", String(parcial.palavras_proibidas || "").slice(0, 1000));
+  }
+  if (parcial.exigir_imagem !== undefined) gravarCfg("auto_exigir_imagem", String(Boolean(parcial.exigir_imagem)));
+  if (parcial.respeitar_silencio !== undefined) {
+    gravarCfg("auto_respeitar_silencio", String(Boolean(parcial.respeitar_silencio)));
+  }
+  if (parcial.janela_silencio_inicio !== undefined) {
+    gravarCfg("auto_janela_silencio_inicio", String(parcial.janela_silencio_inicio || "23:00").slice(0, 5));
+  }
+  if (parcial.janela_silencio_fim !== undefined) {
+    gravarCfg("auto_janela_silencio_fim", String(parcial.janela_silencio_fim || "07:00").slice(0, 5));
+  }
+  if (parcial.jitter_min_seg !== undefined) {
+    gravarCfg("auto_jitter_min_seg", String(Math.max(0, Math.min(120, Number(parcial.jitter_min_seg) || 0))));
+  }
+  if (parcial.jitter_max_seg !== undefined) {
+    gravarCfg("auto_jitter_max_seg", String(Math.max(0, Math.min(300, Number(parcial.jitter_max_seg) || 0))));
+  }
+  if (parcial.alerta_desconexao !== undefined) {
+    gravarCfg("auto_alerta_desconexao", String(Boolean(parcial.alerta_desconexao)));
+  }
+  if (parcial.variar_copy !== undefined) gravarCfg("auto_variar_copy", String(Boolean(parcial.variar_copy)));
+  if (parcial.destinos_grupos !== undefined) {
+    gravarCfg("auto_destinos_grupos", String(parcial.destinos_grupos || "").slice(0, 2000));
+  }
+  if (parcial.instancia_wa !== undefined) {
+    gravarCfg("auto_instancia_wa", String(parcial.instancia_wa || "principal").slice(0, 80));
+  }
   return getConfigAutomacao();
 }
 

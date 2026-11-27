@@ -79,6 +79,7 @@ export default function CuponsPage() {
   const [mensagemEditadaManual, setMensagemEditadaManual] = useState(false);
   const [artePreview, setArtePreview] = useState<string>("");
   const [destinosSel, setDestinosSel] = useState<string[]>([]);
+  const [buscaGrupo, setBuscaGrupo] = useState("");
   const [disparando, setDisparando] = useState(false);
   const [aviso, setAviso] = useState<string | null>(null);
   const inputFundoRef = useRef<HTMLInputElement | null>(null);
@@ -805,37 +806,52 @@ export default function CuponsPage() {
                   para disparar direto, ou baixe a arte abaixo.
                 </p>
               ) : (
-                <div className="max-h-44 space-y-1 overflow-y-auto rounded-[10px] border border-linha p-2">
-                  {gruposWa.map((g) => {
-                    const marcado = destinosSel.includes(g.jid);
-                    return (
-                      <label
-                        key={g.jid}
-                        className="flex cursor-pointer items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-xs hover:bg-fundo"
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <input
-                            type="checkbox"
-                            checked={marcado}
-                            onChange={() =>
-                              setDestinosSel((prev) =>
-                                prev.includes(g.jid)
-                                  ? prev.filter((x) => x !== g.jid)
-                                  : [...prev, g.jid]
-                              )
-                            }
-                            className="accent-fogo"
-                          />
-                          <span className="truncate font-medium text-tinta">{g.nome}</span>
-                        </div>
-                        {g.souAdmin && (
-                          <span className="rounded bg-ok-suave px-1.5 py-0.5 text-[10px] font-bold text-ok">
-                            Admin
-                          </span>
-                        )}
-                      </label>
-                    );
-                  })}
+                <div className="space-y-2">
+                  <input
+                    type="search"
+                    value={buscaGrupo}
+                    onChange={(e) => setBuscaGrupo(e.target.value)}
+                    placeholder={`Pesquisar entre ${gruposWa.length} grupos...`}
+                    className="campo !min-h-[34px] !h-9 !py-1 text-xs"
+                  />
+                  <div className="max-h-44 space-y-1 overflow-y-auto rounded-[10px] border border-linha p-2">
+                    {gruposWa
+                      .filter(
+                        (g) =>
+                          !buscaGrupo.trim() ||
+                          g.nome.toLowerCase().includes(buscaGrupo.trim().toLowerCase())
+                      )
+                      .map((g) => {
+                        const marcado = destinosSel.includes(g.jid);
+                        return (
+                          <label
+                            key={g.jid}
+                            className="flex cursor-pointer items-center justify-between gap-2 rounded-[8px] px-2.5 py-1.5 text-xs hover:bg-fundo"
+                          >
+                            <div className="flex min-w-0 items-center gap-2">
+                              <input
+                                type="checkbox"
+                                checked={marcado}
+                                onChange={() =>
+                                  setDestinosSel((prev) =>
+                                    prev.includes(g.jid)
+                                      ? prev.filter((x) => x !== g.jid)
+                                      : [...prev, g.jid]
+                                  )
+                                }
+                                className="accent-fogo"
+                              />
+                              <span className="truncate font-medium text-tinta">{g.nome}</span>
+                            </div>
+                            {g.souAdmin && (
+                              <span className="rounded bg-ok-suave px-1.5 py-0.5 text-[10px] font-bold text-ok">
+                                Admin
+                              </span>
+                            )}
+                          </label>
+                        );
+                      })}
+                  </div>
                 </div>
               )}
             </div>

@@ -19,9 +19,11 @@ import fsSync from "node:fs";
 import makeWASocket, {
   Browsers,
   DisconnectReason,
+  downloadMediaMessage,
   fetchLatestBaileysVersion,
   isJidGroup,
   useMultiFileAuthState,
+  type WAMessage,
   type WASocket,
 } from "@whiskeysockets/baileys";
 import pino from "pino";
@@ -42,10 +44,18 @@ interface GrupoInfo {
   nome: string;
   participantes: number;
   espelhando: boolean;
+  espelhado_em?: string | null;
   souAdmin: boolean;
   instancia: string;
   instancia_nome: string;
   numero: string | null;
+}
+
+interface EspelhoRegistro {
+  jid: string;
+  usuario_id: string;
+  selecionado_em: string;
+  selecionado_em_ms: number;
 }
 
 interface InstanciaWa {
@@ -67,6 +77,7 @@ interface MsgCache {
   jid: string;
   texto: string;
   timestampMs: number;
+  imagemDataUrl?: string;
 }
 
 const logger = pino({ level: "silent" });
@@ -191,21 +202,114 @@ function detectarLojaRapida(texto: string): string {
   return "";
 }
 
-async function processarMensagemGrupoEspelhado(item: MsgCache) {
-  if (processadosIds.has(item.id)) return;
-  processadosIds.add(item.id);
+function extrairUsuarioDaInstancia(instId: string): string {
+  const m = instId.match(/^u_(.+)_(?:principal|wa_[a-z0-9]+)$/i);
+  return m?.[1] || "";
+}
+
+function chaveEspelho(usuarioId: string, jid: string): string {
+  return `${usuarioId.trim()}::${jid.trim()}`;
+}
+
+function carregarEspelho(): Map<string, EspelhoRegistro> {
+  const mapa = new Map<string, EspelhoRegistro>();
+  const agoraIso = new Date().toISOString();
+  const agoraMs = Date.now();
+  for (const j of (process.env.ESPELHO_GRUPOS || "").split(",").map((s) => s.trim()).filter(Boolean)) {
+    mapa.set(chaveEspelho("", j), {
+      jid: j,
+      usuario_id: "",
+      selecionado_em: agoraIso,
+      selecionado_em_ms: agoraMs,
+    });
+  }
+  try {
+    if (fsSync.existsSync(ESPELHO_FILE)) {
+      const parsed = JSON.parse(fsSync.readFileSync(ESPELHO_FILE, "utf8")) as Array<
+        string | Partial<EspelhoRegistro>
+      >;
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (typeof item === "string" && item.trim()) {
+            const j = item.trim();
+            mapa.set(chaveEspelho("", j), {
+              jid: j,
+              usuario_id: "",
+              selecionado_em: agoraIso,
+              selecionado_em_ms: agoraMs,
+            });
+          } else if (item && typeof item === "object" && typeof item.jid === "string" && item.jid.trim()) {
+            const uid = String(item.usuario_id || "").trim();
+            const selIso =
+              typeof item.selecionado_em === "string" && !Number.isNaN(Date.parse(item.selecionado_em))
+                ? item.selecionado_em
+                : agoraIso;
+            const selMs =
+              typeof item.selecionado_em_ms === "number" && item.selecionado_em_ms > 0
+                ? item.selecionado_em_ms
+                : Date.parse(selIso) || agoraMs;
+            mapa.set(chaveEspelho(uid, item.jid.trim()), {
+              jid: item.jid.trim(),
+              usuario_id: uid,
+              selecionado_em: selIso,
+              selecionado_em_ms: selMs,
+            });
+          }
+        }
+      }
+    }
+  } catch {
+    /* ignora arquivo corrompido */
+  }
+  return mapa;
+}
+
+const espelhosMap = carregarEspelho();
+
+async function salvarEspelho() {
+  await fs.writeFile(ESPELHO_FILE, JSON.stringify([...espelhosMap.values()], null, 2), "utf8");
+}
+
+function listarEspelhosUsuario(usuarioId: string): {
+  grupos: string[];
+  detalhes: Record<string, string>;
+} {
+  const uid = usuarioId.trim();
+  const grupos: string[] = [];
+  const detalhes: Record<string, string> = {};
+  for (const reg of espelhosMap.values()) {
+    if (reg.usuario_id === uid) {
+      grupos.push(reg.jid);
+      detalhes[reg.jid] = reg.selecionado_em;
+    }
+  }
+  return { grupos, detalhes };
+}
+
+async function processarMensagemGrupoEspelhado(item: MsgCache, registro: EspelhoRegistro) {
+  // Garante que so pega ofertas enviadas a partir do clique de espelhamento (tolerancia 5s de relogio)
+  if (item.timestampMs < registro.selecionado_em_ms - 5_000) return;
+
+  const chaveProc = `${registro.usuario_id}::${item.id}`;
+  if (processadosIds.has(chaveProc)) return;
+  processadosIds.add(chaveProc);
 
   const nomeGrupo = nomesGrupos.get(item.jid) || item.jid;
   const origemLabel = `WhatsApp · ${nomeGrupo}`;
   const texto = item.texto;
   const criadoEm = new Date(item.timestampMs).toISOString();
+  const headersInternos: Record<string, string> = {
+    "Content-Type": "application/json",
+    "x-pega-interno": "1",
+    ...(registro.usuario_id ? { "x-usuario-id": registro.usuario_id } : {}),
+  };
 
   const pareceExpirado = /(?:esgotou|acabou|expirou|encerrad[oa]|j[aá]\s+era|sem\s+estoque|n[aã]o\s+funciona\s+mais)/i.test(texto);
   const pareceAcabando = /(?:acabando|[uú]ltimas?\s+unidades?|pouco\s+estoque|quase\s+acabando|corra\s+que\s+acaba)/i.test(texto);
   if (pareceExpirado || pareceAcabando) {
     fetch(`${APP_URL}/api/cupons/status-auto`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: headersInternos,
       body: JSON.stringify({
         texto,
         status: pareceExpirado ? "expirado" : "acabando",
@@ -214,74 +318,43 @@ async function processarMensagemGrupoEspelhado(item: MsgCache) {
     }).catch(() => {});
   }
 
-  const temLink = /https?:\/\//i.test(texto);
+  const temLink =
+    /(?:https?:\/\/|\b(?:meli\.la|amzn\.to|a\.co|link\.amazon|amzlinks\.in|shope\.ee|s\.shopee\.com\.br|mercadolivre\.com(?:\.br)?\/sec|(?:www\.|produto\.)?mercadolivre\.com\.br|(?:www\.)?amazon\.com\.br|(?:www\.)?shopee\.com\.br|s\.click\.aliexpress\.com|(?:www\.)?magazineluiza\.com\.br|(?:www\.)?kabum\.com\.br)\/)/i.test(
+      texto
+    );
   const temPistaCupom =
     /(?:cupom|cupons|c[oó]digo|desconto|off\b|meli|shopee|amazon|aliexpress)/i.test(texto) ||
     /\b[A-Z]{3,}[0-9]{1,}[A-Z0-9]*\b/.test(texto);
 
   if (temLink) {
-    await fetch(`${APP_URL}/api/v1/ofertas`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-pega-interno": "1",
-      },
-      body: JSON.stringify({
-        texto,
-        disparar: false,
-        origem_label: origemLabel,
-        criado_em: criadoEm,
-      }),
-    }).catch(() => {});
+    try {
+      const r = await fetch(`${APP_URL}/api/v1/ofertas`, {
+        method: "POST",
+        headers: headersInternos,
+        body: JSON.stringify({
+          texto,
+          disparar: false,
+          origem_label: origemLabel,
+          criado_em: criadoEm,
+          ...(item.imagemDataUrl ? { imagem_url: item.imagemDataUrl } : {}),
+        }),
+      });
+      console.log(`[espelho] Oferta capturada de "${nomeGrupo}" -> HTTP ${r.status}`);
+    } catch (e) {
+      console.error(`[espelho] Falha ao enviar oferta de "${nomeGrupo}":`, e);
+    }
   }
 
   if (temPistaCupom) {
-    await fetch(`${APP_URL}/api/cupons/capturar`, {
+    fetch(`${APP_URL}/api/cupons/capturar`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: headersInternos,
       body: JSON.stringify({
         texto,
         origem_label: origemLabel,
       }),
     }).catch(() => {});
   }
-}
-
-async function importarHistoricoGrupo(jid: string): Promise<number> {
-  const lista = historicoGrupos.get(jid) || [];
-  let importadas = 0;
-  for (const item of lista) {
-    if (processadosIds.has(item.id)) continue;
-    await processarMensagemGrupoEspelhado(item);
-    importadas++;
-  }
-  return importadas;
-}
-
-function carregarEspelho(): Set<string> {
-  const set = new Set<string>(
-    (process.env.ESPELHO_GRUPOS || "")
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean)
-  );
-  try {
-    if (fsSync.existsSync(ESPELHO_FILE)) {
-      const parsed = JSON.parse(fsSync.readFileSync(ESPELHO_FILE, "utf8")) as string[];
-      if (Array.isArray(parsed)) {
-        for (const j of parsed) if (typeof j === "string" && j.trim()) set.add(j.trim());
-      }
-    }
-  } catch {
-    /* ignora arquivo corrompido */
-  }
-  return set;
-}
-
-const gruposEspelhados = carregarEspelho();
-
-async function salvarEspelho() {
-  await fs.writeFile(ESPELHO_FILE, JSON.stringify([...gruposEspelhados], null, 2), "utf8");
 }
 
 function normalizarNumero(id?: string | null): string {
@@ -302,9 +375,13 @@ async function atualizarCacheGrupos(inst: InstanciaWa, forcar = false): Promise<
   if (!inst.sock || inst.estado !== "conectado") {
     return inst.gruposCache;
   }
+  const uidInst = extrairUsuarioDaInstancia(inst.id);
   const agora = Date.now();
   if (!forcar && inst.gruposCache.length > 0 && agora - inst.gruposCacheEm < CACHE_GRUPOS_TTL_MS) {
-    return inst.gruposCache.map((g) => ({ ...g, espelhando: gruposEspelhados.has(g.jid) }));
+    return inst.gruposCache.map((g) => {
+      const reg = espelhosMap.get(chaveEspelho(uidInst, g.jid));
+      return { ...g, espelhando: Boolean(reg), espelhado_em: reg?.selecionado_em || null };
+    });
   }
   if (inst.buscandoGrupos) {
     return inst.buscandoGrupos;
@@ -346,11 +423,13 @@ async function atualizarCacheGrupos(inst: InstanciaWa, forcar = false): Promise<
               return bate && (p.admin === "admin" || p.admin === "superadmin");
             });
 
+          const regEspelho = espelhosMap.get(chaveEspelho(uidInst, g.id));
           return {
             jid: g.id,
             nome: g.subject || g.id,
             participantes: g.participants?.length ?? 0,
-            espelhando: gruposEspelhados.has(g.id),
+            espelhando: Boolean(regEspelho),
+            espelhado_em: regEspelho?.selecionado_em || null,
             souAdmin: Boolean(souAdmin),
             instancia: inst.id,
             instancia_nome: inst.nome,
@@ -429,11 +508,18 @@ async function conectarInstancia(id = "principal", nome?: string) {
       }
     });
 
+    const uidInstancia = extrairUsuarioDaInstancia(inst.id);
+
     s.ev.on("messaging-history.set", async ({ messages }) => {
       for (const msg of messages || []) {
         const msgId = msg.key?.id;
-        const jid = msg.key?.remoteJid || "";
-        if (!msgId || !isJidGroup(jid) || enviadosIds.has(msgId)) continue;
+        const jidAlt = (msg.key as { remoteJidAlt?: string } | undefined)?.remoteJidAlt || "";
+        const jid = isJidGroup(msg.key?.remoteJid || "")
+          ? msg.key!.remoteJid!
+          : isJidGroup(jidAlt)
+          ? jidAlt
+          : "";
+        if (!msgId || !jid || enviadosIds.has(msgId)) continue;
         const texto = extrairTextoMsg(msg as { message?: Record<string, unknown> | null });
         if (!texto) continue;
         const item: MsgCache = {
@@ -443,8 +529,21 @@ async function conectarInstancia(id = "principal", nome?: string) {
           timestampMs: extrairTimestampMs(msg.messageTimestamp),
         };
         guardarNoHistorico(item);
-        if (gruposEspelhados.has(jid)) {
-          processarMensagemGrupoEspelhado(item).catch(() => {});
+        const reg = espelhosMap.get(chaveEspelho(uidInstancia, jid));
+        if (reg) {
+          (async () => {
+            if (msg.message && "imageMessage" in (msg.message as Record<string, unknown>)) {
+              try {
+                const mediaBuf = (await downloadMediaMessage(msg as WAMessage, "buffer", {})) as Buffer;
+                if (mediaBuf && mediaBuf.length > 1000 && mediaBuf.length < 2_500_000) {
+                  item.imagemDataUrl = `data:image/jpeg;base64,${mediaBuf.toString("base64")}`;
+                }
+              } catch {
+                /* segue com og:image */
+              }
+            }
+            await processarMensagemGrupoEspelhado(item, reg);
+          })().catch(() => {});
         }
       }
     });
@@ -453,7 +552,9 @@ async function conectarInstancia(id = "principal", nome?: string) {
       for (const msg of messages) {
         const msgId = msg.key.id;
         if (!msgId || enviadosIds.has(msgId)) continue;
-        const jid = msg.key.remoteJid || "";
+        const jidAlt = (msg.key as { remoteJidAlt?: string }).remoteJidAlt || "";
+        const jidRaw = msg.key.remoteJid || "";
+        const jid = isJidGroup(jidRaw) ? jidRaw : isJidGroup(jidAlt) ? jidAlt : jidRaw;
         const texto = extrairTextoMsg(msg as { message?: Record<string, unknown> | null });
         if (!texto) continue;
 
@@ -483,8 +584,21 @@ async function conectarInstancia(id = "principal", nome?: string) {
           timestampMs: extrairTimestampMs(msg.messageTimestamp),
         };
         guardarNoHistorico(item);
-        if (gruposEspelhados.has(jid)) {
-          processarMensagemGrupoEspelhado(item).catch(() => {});
+        const reg = espelhosMap.get(chaveEspelho(uidInstancia, jid));
+        if (reg) {
+          (async () => {
+            if (msg.message && "imageMessage" in (msg.message as Record<string, unknown>)) {
+              try {
+                const mediaBuf = (await downloadMediaMessage(msg as WAMessage, "buffer", {})) as Buffer;
+                if (mediaBuf && mediaBuf.length > 1000 && mediaBuf.length < 2_500_000) {
+                  item.imagemDataUrl = `data:image/jpeg;base64,${mediaBuf.toString("base64")}`;
+                }
+              } catch {
+                /* segue com og:image */
+              }
+            }
+            await processarMensagemGrupoEspelhado(item, reg);
+          })().catch(() => {});
         }
       }
     });
@@ -522,6 +636,20 @@ async function lerJson(req: http.IncomingMessage): Promise<Record<string, unknow
   return raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
 }
 
+function lerDimensoesJpeg(buf: Buffer): { w: number; h: number } | null {
+  if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) return null;
+  let i = 2;
+  while (i + 9 < buf.length && buf[i] === 0xff) {
+    const marker = buf[i + 1]!;
+    const len = buf.readUInt16BE(i + 2);
+    if (marker === 0xc0 || marker === 0xc2) {
+      return { h: buf.readUInt16BE(i + 5), w: buf.readUInt16BE(i + 7) };
+    }
+    i += 2 + len;
+  }
+  return null;
+}
+
 function responder(res: http.ServerResponse, status: number, dados: unknown) {
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
   res.end(JSON.stringify(dados));
@@ -537,13 +665,16 @@ const server = http.createServer(async (req, res) => {
 
   try {
     if (req.method === "GET" && rota === "/status") {
+      const uidParam = (urlObj.searchParams.get("usuario_id") || "").trim();
+      const espUser = listarEspelhosUsuario(uidParam);
       const principal = instancias.get("principal") || criarRegistroInstancia("principal");
       const primeiraConectada = resolverInstanciaParaEnvio();
       return responder(res, 200, {
         estado: primeiraConectada?.estado || principal.estado,
         qr: principal.qrDataUrl,
         numero: primeiraConectada?.numero || principal.numero,
-        grupos_espelhados: [...gruposEspelhados],
+        grupos_espelhados: espUser.grupos,
+        espelhos_detalhes: espUser.detalhes,
         instancias: Array.from(instancias.values()).map(resumirInstancia),
       });
     }
@@ -643,21 +774,38 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "POST" && rota === "/espelho") {
       const body = await lerJson(req);
-      const lista = Array.isArray(body.grupos) ? (body.grupos as string[]) : [];
-      const anteriores = new Set(gruposEspelhados);
-      gruposEspelhados.clear();
-      for (const jid of lista) if (typeof jid === "string" && jid.trim()) gruposEspelhados.add(jid.trim());
-      await salvarEspelho();
-      let importadasHistorico = 0;
-      for (const jid of gruposEspelhados) {
-        if (!anteriores.has(jid)) {
-          importadasHistorico += await importarHistoricoGrupo(jid);
+      const uid = String(body.usuario_id || "").trim();
+      const lista = Array.isArray(body.grupos)
+        ? (body.grupos as string[]).map((s) => (typeof s === "string" ? s.trim() : "")).filter(Boolean)
+        : [];
+      const novosJids = new Set(lista);
+      const agoraMs = Date.now();
+      const agoraIso = new Date(agoraMs).toISOString();
+
+      // Remove grupos desmarcados apenas deste usuario
+      for (const [k, reg] of Array.from(espelhosMap.entries())) {
+        if (reg.usuario_id === uid && !novosJids.has(reg.jid)) {
+          espelhosMap.delete(k);
         }
       }
+      // Adiciona novos grupos preservando o horario original dos que ja estavam selecionados
+      for (const jid of novosJids) {
+        const k = chaveEspelho(uid, jid);
+        if (!espelhosMap.has(k)) {
+          espelhosMap.set(k, {
+            jid,
+            usuario_id: uid,
+            selecionado_em: agoraIso,
+            selecionado_em_ms: agoraMs,
+          });
+        }
+      }
+      await salvarEspelho();
+      const espUser = listarEspelhosUsuario(uid);
       return responder(res, 200, {
         ok: true,
-        grupos_espelhados: [...gruposEspelhados],
-        importadas_historico: importadasHistorico,
+        grupos_espelhados: espUser.grupos,
+        espelhos_detalhes: espUser.detalhes,
       });
     }
 
@@ -679,10 +827,11 @@ const server = http.createServer(async (req, res) => {
         ? destinoRaw
         : `${destinoRaw.replace(/\D/g, "")}@s.whatsapp.net`;
 
+      const dataImgRaw = imagemBase64 || (imagemUrl.startsWith("data:image/") ? imagemUrl : "");
       let sent;
-      if (imagemBase64) {
+      if (dataImgRaw) {
         try {
-          const limpo = imagemBase64.replace(/^data:image\/\w+;base64,/, "");
+          const limpo = dataImgRaw.replace(/^data:image\/[\w+-]+;base64,/, "");
           const buf = Buffer.from(limpo, "base64");
           sent = await inst.sock.sendMessage(jid, { image: buf, caption: texto });
         } catch {
@@ -699,7 +848,20 @@ const server = http.createServer(async (req, res) => {
             signal: AbortSignal.timeout(10000),
           });
           if (imgRes.ok) {
-            const buf = Buffer.from(await imgRes.arrayBuffer());
+            let buf = Buffer.from(await imgRes.arrayBuffer());
+            // Se a imagem do Mercado Livre for muito vertical (ex.: geladeira 481x1200), usa a versao 2X enquadrada quadrada para o WhatsApp nao cortar topo/base
+            const mlId = imagemUrl.match(/mlstatic\.com\/D_N?Q_NP_(?:2X_)?(\d{5,}-[A-Z]{3}\d+_\d+)/i)?.[1];
+            const dims = lerDimensoesJpeg(buf);
+            if (mlId && dims && dims.h > dims.w * 1.45) {
+              const sqRes = await fetch(`https://http2.mlstatic.com/D_Q_NP_2X_${mlId}-AB.jpg`, {
+                headers: { "User-Agent": "Mozilla/5.0 Chrome/131.0.0.0" },
+                signal: AbortSignal.timeout(6000),
+              }).catch(() => null);
+              if (sqRes?.ok) {
+                const sqBuf = Buffer.from(await sqRes.arrayBuffer());
+                if (sqBuf.length > 4000) buf = sqBuf;
+              }
+            }
             if (buf.length > 0) {
               sent = await inst.sock.sendMessage(jid, { image: buf, caption: texto });
             }

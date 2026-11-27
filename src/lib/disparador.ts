@@ -6,8 +6,10 @@ import {
   type Marca,
   type Oferta,
 } from "./db";
+import { isMenorPrecoHistorico } from "./db-v3";
+import { getConfigAutomacao } from "./db-v4";
 import { formatarMensagemOferta } from "./parser";
-import { extrairMetadadosUrl } from "./scraper-og";
+import { extrairMetadadosUrl, otimizarImagemProduto } from "./scraper-og";
 
 export interface ResultadoDisparo {
   ok: boolean;
@@ -24,7 +26,24 @@ function dentroDaJanela(inicio: string, fim: string): boolean {
   const [hf, mf] = fim.split(":").map(Number);
   const minInicio = (hi || 0) * 60 + (mi || 0);
   const minFim = (hf || 23) * 60 + (mf || 59);
-  return minAtual >= minInicio && minAtual <= minFim;
+  if (minInicio <= minFim) {
+    return minAtual >= minInicio && minAtual <= minFim;
+  }
+  // Janela que cruza a meia-noite (ex.: 23:00 ate 07:00)
+  return minAtual >= minInicio || minAtual <= minFim;
+}
+
+export async function enviarAlertaSistema(mensagem: string): Promise<number> {
+  const db = getDb();
+  const conexoes = db
+    .prepare("SELECT * FROM conexoes WHERE ativa = 1 AND tipo IN ('telegram', 'webhook')")
+    .all() as unknown as Conexao[];
+  let enviados = 0;
+  for (const c of conexoes) {
+    const r = await enviarParaConexao(c, mensagem, "");
+    if (r.ok) enviados++;
+  }
+  return enviados;
 }
 
 function contarEnviosHoje(): number {
@@ -206,9 +225,10 @@ export async function dispararOferta(
     };
   }
 
-  if (!oferta.imagem_url && /^https?:\/\//i.test(oferta.url_original || "")) {
+  const urlParaFoto = oferta.url_original || oferta.url_afiliado || "";
+  if (!oferta.imagem_url && /^https?:\/\//i.test(urlParaFoto)) {
     try {
-      const meta = await extrairMetadadosUrl(oferta.url_original);
+      const meta = await extrairMetadadosUrl(urlParaFoto);
       if (meta.imagemUrl) {
         oferta.imagem_url = meta.imagemUrl;
         db.prepare("UPDATE ofertas SET imagem_url = ? WHERE id = ?").run(meta.imagemUrl, oferta.id);
@@ -218,11 +238,34 @@ export async function dispararOferta(
     }
   }
 
+  if (oferta.imagem_url) {
+    oferta.imagem_url = otimizarImagemProduto(oferta.imagem_url);
+  }
+
   const cfg = getConfigOperacao();
-  const mensagem = formatarMensagemOferta(oferta, marca.template_mensagem);
+  const autoCfg = getConfigAutomacao();
+  const menorHist = oferta.preco > 0 && isMenorPrecoHistorico(oferta.hash_dedup, oferta.preco);
+  const mensagem = formatarMensagemOferta(oferta, marca.template_mensagem, {
+    marca: marca.nome,
+    variarCopy: autoCfg.variar_copy,
+    menorPrecoHistorico: menorHist,
+  });
 
   // Travas de seguranca (anti-ban)
   if (!ignorarTravas && !cfg.modo_teste) {
+    if (
+      autoCfg.respeitar_silencio &&
+      dentroDaJanela(autoCfg.janela_silencio_inicio, autoCfg.janela_silencio_fim)
+    ) {
+      return {
+        ok: false,
+        status: "bloqueado",
+        detalhe: `Janela de silencio ativa (${autoCfg.janela_silencio_inicio}–${autoCfg.janela_silencio_fim}).`,
+        mensagem,
+        enviosCriados: 0,
+      };
+    }
+
     const hoje = contarEnviosHoje();
     if (hoje >= cfg.limite_diario) {
       db.prepare(
@@ -263,9 +306,38 @@ export async function dispararOferta(
     }
   }
 
-  const conexoes = db
+  let conexoes = db
     .prepare("SELECT * FROM conexoes WHERE marca_id = ? AND ativa = 1")
     .all(marca.id) as unknown as Conexao[];
+
+  if (conexoes.length === 0) {
+    conexoes = db
+      .prepare("SELECT * FROM conexoes WHERE ativa = 1")
+      .all() as unknown as Conexao[];
+  }
+
+  const gruposEscolhidos = (autoCfg.destinos_grupos || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (gruposEscolhidos.length > 0) {
+    const outrosCanais = conexoes.filter((c) => c.tipo !== "whatsapp_baileys");
+    const virtuaisWa: Conexao[] = gruposEscolhidos.map((jid, i) => ({
+      id: `cnx_auto_wa_${i}`,
+      tipo: "whatsapp_baileys",
+      nome: `Grupo WA (${jid.slice(0, 10)})`,
+      marca_id: marca.id,
+      destino: jid,
+      endpoint: "",
+      token: "",
+      instancia: autoCfg.instancia_wa || "principal",
+      ativa: 1,
+      ultimo_status: "ok",
+      criado_em: "",
+    }));
+    conexoes = [...virtuaisWa, ...outrosCanais];
+  }
 
   if (cfg.modo_teste || conexoes.length === 0) {
     const destino = conexoes[0]?.destino || "simulacao-local";

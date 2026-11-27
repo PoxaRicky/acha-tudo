@@ -1,5 +1,6 @@
 import { gerarId } from "./db";
 import { getDbV3 } from "./db-v3";
+import { obterImagemCacheadaUrl } from "./afiliado";
 
 export interface MetadadosProduto {
   imagemUrl: string;
@@ -20,27 +21,63 @@ function parseNumeroPreco(raw: string): number {
   return Number.isFinite(n) ? n : 0;
 }
 
+export function otimizarImagemProduto(rawUrl: string): string {
+  if (!rawUrl) return "";
+  const limpa = rawUrl.trim();
+  if (limpa.startsWith("data:image/")) return limpa;
+  const httpLimpa = limpa.replace(/&amp;/g, "&").replace(/\{sanitized_title\}/gi, "");
+  if (!/^https?:\/\//i.test(httpLimpa)) return "";
+
+  // Mercado Livre (mlstatic): preserva -OO.png/-F.jpg ja em HD (D_NQ_NP) e converte miniaturas D_Q_NP / -I / -AB / -P em HD 2X
+  if (/mlstatic\.com\//i.test(httpLimpa)) {
+    if (/\/D_NQ_NP_(?:2X_)?\d{5,}-[A-Z]{3}\d+_\d+-(?:OO|F|O)\.(?:jpg|jpeg|png|webp)$/i.test(httpLimpa)) {
+      return httpLimpa;
+    }
+    const mlMatch = httpLimpa.match(/mlstatic\.com\/D_N?Q_NP_(?:2X_)?(\d{5,}-[A-Z]{3}\d+_\d+)/i);
+    if (mlMatch?.[1]) {
+      return `https://http2.mlstatic.com/D_NQ_NP_2X_${mlMatch[1]}-F.jpg`;
+    }
+  }
+
+  // Amazon: troca sufixos de miniatura (_SX300_, _AC_SY200_, etc.) por 1000px HD
+  if (/media-amazon\.com\/images\/|ssl-images-amazon\.com\/images\//i.test(httpLimpa)) {
+    return httpLimpa.replace(/\._[A-Z0-9_,]+_\.(jpg|jpeg|png|webp)/i, "._AC_SL1000_.$1");
+  }
+
+  // Shopee: remove sufixo _tn (thumbnail 150px) para baixar imagem original nitida
+  if (/susercontent\.com\/|shopeemobile\.com\//i.test(httpLimpa)) {
+    return httpLimpa.replace(/_tn(?=\.(?:jpg|jpeg|png|webp)|$)/i, "");
+  }
+
+  return httpLimpa;
+}
+
 export async function extrairMetadadosUrl(urlStr: string): Promise<MetadadosProduto> {
   if (!urlStr || !/^https?:\/\//i.test(urlStr)) {
     return { imagemUrl: "", tituloPagina: "", precoAtual: 0, precoAntigo: 0 };
   }
+  const limpaLookup = urlStr.split("?")[0]!;
+  const imgCache = obterImagemCacheadaUrl(urlStr) || obterImagemCacheadaUrl(limpaLookup);
 
   try {
+    const ehMercadoLivre = /mercadoli(?:vre|bre)\.com/i.test(urlStr);
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
+    const timer = setTimeout(() => controller.abort(), 6000);
     const res = await fetch(urlStr, {
       redirect: "follow",
       signal: controller.signal,
       headers: {
-        "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+        // Mercado Livre libera og:image e og:title reais sem tela de verificacao para o User-Agent de preview do WhatsApp
+        "User-Agent": ehMercadoLivre
+          ? "WhatsApp/2.24.12.78 A"
+          : "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         Accept: "text/html,application/xhtml+xml",
         "Accept-Language": "pt-BR,pt;q=0.9",
       },
     });
     clearTimeout(timer);
 
-    if (!res.ok) return { imagemUrl: "", tituloPagina: "", precoAtual: 0, precoAntigo: 0 };
+    if (!res.ok) return { imagemUrl: imgCache, tituloPagina: "", precoAtual: 0, precoAntigo: 0 };
     const html = (await res.text()).slice(0, 180_000);
 
     // 1. Foto (og:image / twitter:image / landingImage / JSON-LD)
@@ -56,7 +93,7 @@ export async function extrairMetadadosUrl(urlStr: string): Promise<MetadadosProd
     for (const r of imgPatterns) {
       const m = html.match(r);
       if (m && m[1] && /^https?:\/\//i.test(m[1])) {
-        imagemUrl = m[1].replace(/&amp;/g, "&");
+        imagemUrl = otimizarImagemProduto(m[1]);
         break;
       }
     }
@@ -112,9 +149,9 @@ export async function extrairMetadadosUrl(urlStr: string): Promise<MetadadosProd
       if (val > precoAtual && val <= 150_000) precoAntigo = val;
     }
 
-    return { imagemUrl, tituloPagina, precoAtual, precoAntigo };
+    return { imagemUrl: imagemUrl || imgCache, tituloPagina, precoAtual, precoAntigo };
   } catch {
-    return { imagemUrl: "", tituloPagina: "", precoAtual: 0, precoAntigo: 0 };
+    return { imagemUrl: imgCache, tituloPagina: "", precoAtual: 0, precoAntigo: 0 };
   }
 }
 

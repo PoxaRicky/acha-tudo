@@ -12,7 +12,7 @@ import {
   type LojaDetectada,
 } from "./afiliado";
 import { extrairCupom, extrairPrecos, limparTituloOferta } from "./parser";
-import { extrairMetadadosUrl, registrarCupomAutomatico } from "./scraper-og";
+import { extrairMetadadosUrl, otimizarImagemProduto, registrarCupomAutomatico } from "./scraper-og";
 import { registrarPrecoHistorico } from "./db-v3";
 import { finalizarLinkAfiliado } from "./shopee-api";
 
@@ -53,7 +53,259 @@ function extrairImagemXml(bloco: string): string {
   return m ? m[1] : "";
 }
 
-function mapearLojaPorDominio(dominio?: string | null, nome?: string | null): LojaDetectada {
+const RE_DOMINIO_LOJA =
+  /(?:amazon\.com(?:\.br)?|amzn\.to|a\.co|mercadoli(?:vre|bre)\.com(?:\.br)?|meli\.la|shopee\.com\.br|shope\.ee|s\.shopee\.com\.br|aliexpress\.com|s\.click\.aliexpress\.com|magazineluiza\.com\.br|magalu\.com|kabum\.com\.br|awin1\.com|tidd\.ly|canalte\.ch|tecno\.click|click\.linksynergy\.com|netshoes\.com\.br|nike\.com\.br)/i;
+
+const RE_FONTE_INTERMEDIARIA =
+  /(?:canaltech\.com\.br|promobit\.com\.br|adrenaline\.com\.br|tudocelular\.com|tecnoblog\.net|olhardigital\.com\.br|meiobit\.com|pelando\.com\.br|gatry\.com)/i;
+
+export const RE_URL_INSTITUCIONAL =
+  /(?:especiais\.magazineluiza\.com\.br\/seguranca|\/privacidade|\/politica-de-privacidade|\/programa-de-integridade|\/termos-de-uso|\/quem-somos|\/trabalhe-conosco|\/central-de-atendimento|\/ajuda\/|ir\.canalte\.ch\/ct-12579|canaltech\.com\.br\/m\/)/i;
+
+function escolherMelhorUrlLoja(urls: string[]): string | null {
+  const candidatas = urls
+    .map((u) => u.replace(/\\\//g, "/").replace(/&amp;/g, "&").replace(/["'<>\\]+$/g, "").trim())
+    .filter(
+      (u) =>
+        /^https?:\/\//i.test(u) &&
+        !RE_FONTE_INTERMEDIARIA.test(u) &&
+        !RE_URL_INSTITUCIONAL.test(u)
+    );
+
+  // 1. Encurtadores editoriais diretos de oferta (canalte.ch/op..., tecno.click/...)
+  const editorial = candidatas.find((u) =>
+    /(?:^https?:\/\/canalte\.ch\/|^https?:\/\/tecno\.click\/)/i.test(u)
+  );
+  if (editorial) return editorial;
+
+  // 2. Links diretos de produto em loja/encurtador oficial
+  const direta = candidatas.find((u) =>
+    /(?:amazon\.com(?:\.br)?\/(?:dp|gp\/product|.*\/dp)\/|amzn\.to\/|a\.co\/|mercadoli(?:vre|bre)\.com(?:\.br)?\/(?:p\/MLB|.*MLB-?\d+|sec\/|social\/)|meli\.la\/|shopee\.com\.br\/.+-i\.\d+|shope\.ee\/|s\.shopee\.com\.br\/|aliexpress\.com\/item\/|s\.click\.aliexpress\.com\/|magazineluiza\.com\.br\/.+\/p\/|kabum\.com\.br\/produto\/)/i.test(
+      u
+    )
+  );
+  if (direta) return direta;
+
+  // 3. Qualquer link valido de dominio de loja (exceto home vazia ou rodape institucional)
+  return (
+    candidatas.find((u) => {
+      if (!RE_DOMINIO_LOJA.test(u)) return false;
+      try {
+        const parsed = new URL(u);
+        return parsed.pathname.length > 1 || parsed.search.length > 1;
+      } catch {
+        return false;
+      }
+    }) || null
+  );
+}
+
+function extrairUrlsDeTextoBruto(texto: string): string[] {
+  return texto.match(/https?:\\?\/\\?\/[^\s"'<>()\\]+/gi) || [];
+}
+
+function limparAreasForaDoArtigo(html: string): string {
+  const artigo =
+    html.match(/<article[\s\S]*?<\/article>/i)?.[0] ||
+    html.match(/<main[\s\S]*?<\/main>/i)?.[0] ||
+    html;
+  return artigo
+    .replace(/<(?:header|footer|nav|aside)[\s\S]*?<\/(?:header|footer|nav|aside)>/gi, " ");
+}
+
+function slugificarBusca(titulo: string): string {
+  return titulo
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9\s-]/g, " ")
+    .trim()
+    .split(/\s+/)
+    .slice(0, 8)
+    .join("-");
+}
+
+export async function resolverProdutoNaLojaPorBusca(
+  titulo: string,
+  loja: LojaDetectada,
+  storeDomain = ""
+): Promise<string | null> {
+  const termo = titulo.trim().slice(0, 90);
+  if (!termo || loja === "outra") return null;
+
+  const ua =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+  if (loja === "amazon") {
+    try {
+      const r = await fetch(`https://www.amazon.com.br/s?k=${encodeURIComponent(termo)}`, {
+        headers: { "User-Agent": ua, Accept: "text/html", "Accept-Language": "pt-BR,pt;q=0.9" },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (r.ok) {
+        const html = await r.text();
+        // Ignora anuncios patrocinados (AdHolder) para nao repetir o mesmo ASIN patrocinado em produtos diferentes
+        const blocos = html.match(/<div[^>]+data-component-type=["']s-search-result["'][^>]*>/gi) || [];
+        for (const divTag of blocos) {
+          if (/AdHolder/i.test(divTag)) continue;
+          const asin = divTag.match(/data-asin=["']([A-Z0-9]{10})["']/)?.[1];
+          if (asin) return `https://www.amazon.com.br/dp/${asin}`;
+        }
+      }
+    } catch {
+      /* fallback busca */
+    }
+    return `https://www.amazon.com.br/s?k=${encodeURIComponent(termo)}`;
+  }
+
+  if (loja === "mercadolivre") {
+    const slug = slugificarBusca(termo);
+    return slug ? `https://lista.mercadolivre.com.br/${slug}` : null;
+  }
+
+  if (loja === "shopee") {
+    return `https://shopee.com.br/search?keyword=${encodeURIComponent(termo)}`;
+  }
+
+  if (loja === "aliexpress") {
+    const slug = slugificarBusca(termo);
+    return slug ? `https://pt.aliexpress.com/w/wholesale-${slug}.html` : null;
+  }
+
+  if (loja === "awin") {
+    const dom = storeDomain.toLowerCase();
+    const slug = slugificarBusca(termo);
+    if (dom.includes("kabum")) {
+      return `https://www.kabum.com.br/busca/${encodeURIComponent(slug)}`;
+    }
+    if (dom.includes("nike")) {
+      return `https://www.nike.com.br/busca?termo=${encodeURIComponent(termo)}`;
+    }
+    if (dom.includes("netshoes")) {
+      return `https://www.netshoes.com.br/busca?nsCat=Natural&q=${encodeURIComponent(termo)}`;
+    }
+    return `https://www.magazineluiza.com.br/busca/${encodeURIComponent(slug)}/`;
+  }
+
+  return null;
+}
+
+export async function resolverLinkLojaReal(
+  urlInicial: string,
+  conteudoBruto = ""
+): Promise<string> {
+  const ua =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+  // 1. Se ja veio no XML/HTML bruto do RSS, extrai sem fazer requisicao HTTP extra
+  if (conteudoBruto) {
+    const noXml = escolherMelhorUrlLoja(extrairUrlsDeTextoBruto(conteudoBruto));
+    if (noXml) {
+      return await desencurtarUrl(noXml);
+    }
+  }
+
+  // 2. Se a URL ja e de uma loja real (ou encurtador de loja), so expande
+  if (!RE_FONTE_INTERMEDIARIA.test(urlInicial)) {
+    return await desencurtarUrl(urlInicial);
+  }
+
+  // 3. Tratamento especifico para Canaltech (usa responseData -> ofertas.canaltech.com.br -> canalte.ch/op...)
+  if (/canaltech\.com\.br/i.test(urlInicial)) {
+    try {
+      let urlOfertasCt = /^https?:\/\/ofertas\.canaltech\.com\.br\/[^/?#]+\/?/i.test(urlInicial)
+        ? urlInicial
+        : "";
+
+      if (!urlOfertasCt) {
+        const resArt = await fetch(urlInicial, {
+          headers: { "User-Agent": ua, Accept: "text/html" },
+          signal: AbortSignal.timeout(6500),
+        });
+        if (resArt.ok) {
+          const html = await resArt.text();
+          const nextMatch = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
+          let escopo = "";
+          if (nextMatch?.[1]) {
+            try {
+              const j = JSON.parse(nextMatch[1]);
+              // Somente responseData (ignora navBarData onde fica especiais.magazineluiza.com.br/seguranca!)
+              escopo = JSON.stringify(j?.props?.pageProps?.responseData || {});
+            } catch {
+              escopo = limparAreasForaDoArtigo(html);
+            }
+          } else {
+            escopo = limparAreasForaDoArtigo(html);
+          }
+
+          const urlsArtigo = extrairUrlsDeTextoBruto(escopo).map((u) =>
+            u.replace(/\\\//g, "/").replace(/&amp;/g, "&")
+          );
+          const diretaNoArtigo = escolherMelhorUrlLoja(urlsArtigo);
+          if (diretaNoArtigo) {
+            return await desencurtarUrl(diretaNoArtigo);
+          }
+
+          urlOfertasCt =
+            urlsArtigo.find(
+              (u) =>
+                /^https?:\/\/ofertas\.canaltech\.com\.br\/[a-z0-9-]+/i.test(u) &&
+                !/\/(?:categorias|lojas|marcas|cupom-de-desconto|grupos-de-oferta|perguntas-frequentes)\b/i.test(
+                  u
+                )
+            ) || "";
+        }
+      }
+
+      if (urlOfertasCt) {
+        const resOf = await fetch(urlOfertasCt, {
+          headers: { "User-Agent": ua, Accept: "text/html" },
+          signal: AbortSignal.timeout(6500),
+        });
+        if (resOf.ok) {
+          // Na pagina ofertas.canaltech.com.br o botao de compra (canalte.ch/op...) fica no card lateral (<aside>)
+          const ofHtml = await resOf.text();
+          const encontrada = escolherMelhorUrlLoja(extrairUrlsDeTextoBruto(ofHtml));
+          if (encontrada) {
+            return await desencurtarUrl(encontrada);
+          }
+        }
+      }
+    } catch {
+      /* mantem urlInicial */
+    }
+    return urlInicial;
+  }
+
+  // 4. Demais portais (Adrenaline, TudoCelular, Tecnoblog, Pelando, Gatry, Promobit)
+  try {
+    const res = await fetch(urlInicial, {
+      method: "GET",
+      redirect: "follow",
+      headers: {
+        "User-Agent": ua,
+        Accept: "text/html,application/xhtml+xml",
+        "Accept-Language": "pt-BR,pt;q=0.9",
+      },
+      signal: AbortSignal.timeout(6500),
+    });
+    if (res.url && !RE_FONTE_INTERMEDIARIA.test(res.url) && !RE_URL_INSTITUCIONAL.test(res.url)) {
+      return await desencurtarUrl(res.url);
+    }
+    if (res.ok) {
+      const htmlLimpo = limparAreasForaDoArtigo(await res.text());
+      const encontrada = escolherMelhorUrlLoja(extrairUrlsDeTextoBruto(htmlLimpo));
+      if (encontrada) {
+        return await desencurtarUrl(encontrada);
+      }
+    }
+  } catch {
+    /* mantem urlInicial */
+  }
+  return urlInicial;
+}
+
+export function mapearLojaPorDominio(dominio?: string | null, nome?: string | null): LojaDetectada {
   const s = `${dominio || ""} ${nome || ""}`.toLowerCase();
   if (s.includes("amazon")) return "amazon";
   if (s.includes("mercadolivre") || s.includes("mercadolibre") || s.includes("mercado livre"))
@@ -182,7 +434,7 @@ async function resolverUrlPromobit(offerId: number, fallbackUrl: string): Promis
       redirect: "follow",
       headers: {
         "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
       },
       signal: AbortSignal.timeout(6000),
     });
@@ -190,25 +442,14 @@ async function resolverUrlPromobit(offerId: number, fallbackUrl: string): Promis
       return await desencurtarUrl(res.url);
     }
     const html = await res.text();
-    const urls = (html.match(/https?:\/\/[^"'\\<\s)]+/gi) || []).filter(
-      (u) =>
-        !/promobit\.|w3\.org|schema\.org|googletagmanager|google-analytics|doubleclick|facebook\.com|twitter\.com|imgur\.com/i.test(
-          u
-        )
-    );
-    const preferida =
-      urls.find((u) =>
-        /(meli\.la|mercadoli(vre|bre)|amzn\.to|amazon\.|shope\.ee|shopee\.|aliexpress\.|magazineluiza|magalu|kabum)/i.test(
-          u
-        )
-      ) || urls[0];
+    const preferida = escolherMelhorUrlLoja(extrairUrlsDeTextoBruto(html));
     if (preferida) {
       return await desencurtarUrl(preferida);
     }
   } catch {
-    /* fallback para URL do Promobit */
+    /* fallback para pagina da oferta no Promobit */
   }
-  return fallbackUrl;
+  return await resolverLinkLojaReal(fallbackUrl);
 }
 
 async function coletarPromobit(fonte: Fonte, marca: Marca): Promise<ResultadoColeta> {
@@ -252,24 +493,37 @@ async function coletarPromobit(fonte: Fonte, marca: Marca): Promise<ResultadoCol
     const json = JSON.parse(match[1]) as {
       props?: {
         pageProps?: {
-          serverOffers?: { offers?: PromobitOffer[] };
+          serverOffers?: { offers?: PromobitOffer[] } | PromobitOffer[];
           serverFeaturedOffers?: PromobitOffer[];
-          serverCoupons?: PromobitCoupon[];
-          coupons?: PromobitCoupon[];
-          initialCoupons?: PromobitCoupon[];
+          sidebarFeaturedOffers?: PromobitOffer[];
+          serverCoupons?: PromobitCoupon[] | { coupons?: PromobitCoupon[] };
+          coupons?: PromobitCoupon[] | { coupons?: PromobitCoupon[] };
+          initialCoupons?: PromobitCoupon[] | { coupons?: PromobitCoupon[] };
         };
       };
     };
 
+    const extrairListaCupons = (
+      val?: PromobitCoupon[] | { coupons?: PromobitCoupon[] }
+    ): PromobitCoupon[] => {
+      if (!val) return [];
+      if (Array.isArray(val)) return val;
+      return Array.isArray(val.coupons) ? val.coupons : [];
+    };
+
     const pp = json.props?.pageProps || {};
     const cuponsPromobit: PromobitCoupon[] = [
-      ...(pp.serverCoupons || []),
-      ...(pp.coupons || []),
-      ...(pp.initialCoupons || []),
+      ...extrairListaCupons(pp.serverCoupons),
+      ...extrairListaCupons(pp.coupons),
+      ...extrairListaCupons(pp.initialCoupons),
     ];
+    const listaServerOffers = Array.isArray(pp.serverOffers)
+      ? pp.serverOffers
+      : pp.serverOffers?.offers || [];
     const brutas: PromobitOffer[] = [
-      ...(pp.serverOffers?.offers || []),
-      ...(pp.serverFeaturedOffers || []),
+      ...listaServerOffers,
+      ...(Array.isArray(pp.serverFeaturedOffers) ? pp.serverFeaturedOffers : []),
+      ...(Array.isArray(pp.sidebarFeaturedOffers) ? pp.sidebarFeaturedOffers : []),
     ];
 
     // Deduplica por offerId dentro da mesma coleta
@@ -318,10 +572,35 @@ async function coletarPromobit(fonte: Fonte, marca: Marca): Promise<ResultadoCol
         res.duplicadas++;
         continue;
       }
+      // Ignora postagens editoriais internas do proprio Promobit (sem loja real)
+      if (
+        !o.storeDomain ||
+        /promobit\.com\.br/i.test(o.storeDomain) ||
+        (o.storeName || "").trim().toLowerCase() === "promobit"
+      ) {
+        res.filtradas++;
+        continue;
+      }
+
+      const lojaDeclarada = mapearLojaPorDominio(o.storeDomain, o.storeName);
+      if (lojaDeclarada === "outra") {
+        res.filtradas++;
+        continue;
+      }
+
       const liberarPromobit = reservarDedup(hashDedup, titulo);
 
-      const urlOriginal = await resolverUrlPromobit(Number(o.offerId), urlPaginaPromobit);
-      const lojaDeclarada = mapearLojaPorDominio(o.storeDomain, o.storeName);
+      let urlOriginal = await resolverUrlPromobit(Number(o.offerId), urlPaginaPromobit);
+      if (/promobit\.com\.br/i.test(urlOriginal)) {
+        const resolvidaPorBusca = await resolverProdutoNaLojaPorBusca(
+          titulo,
+          lojaDeclarada,
+          o.storeDomain || ""
+        );
+        if (resolvidaPorBusca) {
+          urlOriginal = resolvidaPorBusca;
+        }
+      }
       const imagem = o.offerPhoto
         ? o.offerPhoto.startsWith("http")
           ? o.offerPhoto
@@ -542,10 +821,20 @@ export async function coletarFonteRss(fonte: Fonte): Promise<ResultadoColeta> {
         continue;
       }
 
-      const urlExpandida = await desencurtarUrl(link);
+      const urlExpandida = await resolverLinkLojaReal(link, bloco);
+      const conv = await finalizarLinkAfiliado(converterLinkAfiliado(urlExpandida, marca), urlExpandida);
+
+      // Se veio de portal de noticias (Canaltech, Adrenaline, etc.) e nao tem link de loja real, ignora materias comuns
+      if (RE_FONTE_INTERMEDIARIA.test(urlExpandida) || (RE_FONTE_INTERMEDIARIA.test(link) && conv.loja === "outra")) {
+        res.filtradas++;
+        continue;
+      }
+
       if (!imagem) {
         const meta = await extrairMetadadosUrl(urlExpandida);
         imagem = meta.imagemUrl;
+      } else {
+        imagem = otimizarImagemProduto(imagem);
       }
       const hashDedup = extrairHashDedup(urlExpandida, titulo);
 
@@ -555,9 +844,10 @@ export async function coletarFonteRss(fonte: Fonte): Promise<ResultadoColeta> {
       }
       const liberarRss = reservarDedup(hashDedup, titulo);
 
-      const conv = await finalizarLinkAfiliado(converterLinkAfiliado(urlExpandida, marca), urlExpandida);
       const lojaFinal =
-        conv.loja === "outra" && fonte.loja_padrao ? fonte.loja_padrao : conv.loja;
+        conv.loja !== "outra"
+          ? conv.loja
+          : fonte.loja_padrao || "outra";
 
       const pubDate = extrairTagXml(bloco, "pubDate") || extrairTagXml(bloco, "updated");
       const criadoEm =

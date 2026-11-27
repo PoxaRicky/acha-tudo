@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { userDbStorage } from "@/lib/db";
 import { registrarCupomAutomatico } from "@/lib/scraper-og";
 
 export const dynamic = "force-dynamic";
@@ -65,22 +66,25 @@ function extrairCodigoCupom(texto: string): string | null {
 }
 
 export async function POST(req: Request) {
-  const body = (await req.json().catch(() => ({}))) as {
-    texto?: string;
-    origem_label?: string;
-  };
-  const texto = (body.texto || "").trim();
-  if (!texto) return NextResponse.json({ ignorado: true }, { status: 400 });
+  const uidInterno = (req.headers.get("x-usuario-id") || "").trim() || null;
+  return userDbStorage.run(uidInterno, async () => {
+    const body = (await req.json().catch(() => ({}))) as {
+      texto?: string;
+      origem_label?: string;
+    };
+    const texto = (body.texto || "").trim();
+    if (!texto) return NextResponse.json({ ignorado: true }, { status: 400 });
 
-  const codigo = extrairCodigoCupom(texto);
-  if (!codigo) {
-    return NextResponse.json({ ignorado: true, motivo: "Nenhum codigo de cupom encontrado." });
-  }
+    const codigo = extrairCodigoCupom(texto);
+    if (!codigo) {
+      return NextResponse.json({ ignorado: true, motivo: "Nenhum codigo de cupom encontrado." });
+    }
 
-  const loja = detectarLojaTexto(texto);
-  const origem = (body.origem_label || "Grupo WhatsApp").trim();
-  const resumo = texto.replace(/https?:\/\/\S+/gi, "").replace(/\s+/g, " ").trim().slice(0, 80);
-  registrarCupomAutomatico(codigo, loja, `[${origem}] ${resumo || "Cupom capturado"}`);
+    const loja = detectarLojaTexto(texto);
+    const origem = (body.origem_label || "Grupo WhatsApp").trim();
+    const resumo = texto.replace(/https?:\/\/\S+/gi, "").replace(/\s+/g, " ").trim().slice(0, 80);
+    registrarCupomAutomatico(codigo, loja, `[${origem}] ${resumo || "Cupom capturado"}`);
 
-  return NextResponse.json({ ok: true, codigo, loja, origem }, { status: 201 });
+    return NextResponse.json({ ok: true, codigo, loja, origem }, { status: 201 });
+  });
 }

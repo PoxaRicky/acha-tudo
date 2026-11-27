@@ -39,6 +39,7 @@ export default function CascataPage() {
   const [grupos, setGrupos] = useState<GrupoCascata[]>([]);
   const [todosWa, setTodosWa] = useState<GrupoWa[]>([]);
   const [abaWa, setAbaWa] = useState<"admin" | "todos">("admin");
+  const [buscaGrupo, setBuscaGrupo] = useState("");
   const [waConectado, setWaConectado] = useState(false);
   const [importandoJid, setImportandoJid] = useState<string | null>(null);
   const [gavetaAberta, setGavetaAberta] = useState(false);
@@ -142,7 +143,10 @@ export default function CascataPage() {
   }
 
   const adminsWa = todosWa.filter((g) => g.souAdmin);
-  const listaExibida = abaWa === "admin" ? adminsWa : todosWa;
+  const listaBase = abaWa === "admin" ? adminsWa : todosWa;
+  const listaExibida = listaBase.filter(
+    (g) => !buscaGrupo.trim() || g.nome.toLowerCase().includes(buscaGrupo.trim().toLowerCase())
+  );
 
   const porCampanha = grupos.reduce<Record<string, GrupoCascata[]>>((acc, g) => {
     const k = g.campanha_slug;
@@ -198,7 +202,15 @@ export default function CascataPage() {
             </p>
           </div>
 
-          <div className="flex rounded-[9px] border border-linha bg-fundo p-0.5 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="search"
+              value={buscaGrupo}
+              onChange={(e) => setBuscaGrupo(e.target.value)}
+              placeholder={`Pesquisar entre ${listaBase.length} grupos...`}
+              className="campo !min-h-[32px] !h-8 !w-48 !py-1 text-xs"
+            />
+            <div className="flex rounded-[9px] border border-linha bg-fundo p-0.5 text-xs">
             <button
               type="button"
               onClick={() => setAbaWa("admin")}
@@ -220,7 +232,8 @@ export default function CascataPage() {
               }`}
             >
               Todos ({todosWa.length})
-            </button>
+              </button>
+            </div>
           </div>
         </div>
 

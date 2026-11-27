@@ -1,6 +1,6 @@
-import { comContextoUsuario } from "@/lib/auth";
+import { comContextoUsuario, ehUsuarioPrincipal, getDbAuth, usuarioAtual } from "@/lib/auth";
 import { NextResponse } from "next/server";
-import { getDb, type Fonte } from "@/lib/db";
+import { getDb, userDbStorage, type Fonte } from "@/lib/db";
 import { coletarFonteRss, type ResultadoColeta } from "@/lib/coletor";
 
 export const dynamic = "force-dynamic";
@@ -64,11 +64,37 @@ async function _POST(req: Request) {
 
     const novas = resultados.reduce((acc, r) => acc + (r.novas || 0), 0);
     const duplicadas = resultados.reduce((acc, r) => acc + (r.duplicadas || 0), 0);
+    let novasExtras = 0;
+
+    // No ciclo automatico (tudo.mjs sem cookie), tambem coleta fontes ativas dos usuarios secundarios
+    if (body.automatico && !(await usuarioAtual())) {
+      try {
+        const usuarios = getDbAuth()
+          .prepare("SELECT id FROM usuarios")
+          .all() as Array<{ id: string }>;
+        for (const u of usuarios) {
+          if (ehUsuarioPrincipal(u.id)) continue;
+          await userDbStorage.run(u.id, async () => {
+            const udb = getDb();
+            const uFontes = udb
+              .prepare("SELECT * FROM fontes WHERE tipo = 'rss' AND ativa = 1")
+              .all() as unknown as Fonte[];
+            const uSettled = await Promise.allSettled(uFontes.map((f) => coletarFonteRss(f)));
+            for (const item of uSettled) {
+              if (item.status === "fulfilled") novasExtras += item.value.novas || 0;
+            }
+          });
+        }
+      } catch {
+        /* segue sem travar ciclo principal */
+      }
+    }
+
     ultimaExecucao = new Date().toISOString();
-    novasUltima = novas;
+    novasUltima = novas + novasExtras;
     duplicadasUltima = duplicadas;
 
-    return NextResponse.json({ resultados, novas, duplicadas });
+    return NextResponse.json({ resultados, novas: novas + novasExtras, duplicadas });
   } finally {
     coletandoAgora = false;
   }

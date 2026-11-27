@@ -87,10 +87,16 @@ export default function PassoOnboardingPage() {
   }, [carregar]);
 
   useEffect(() => {
-    if (passoAtual !== "whatsapp" || (waEstado !== "aguardando_qr" && waEstado !== "reconectando")) return;
-    const t = window.setInterval(() => carregar().catch(() => {}), 3000);
+    if (waEstado === "conectado") return;
+    if (
+      passoAtual !== "whatsapp" ||
+      (!gerandoQr && waEstado !== "aguardando_qr" && waEstado !== "reconectando")
+    ) {
+      return;
+    }
+    const t = window.setInterval(() => carregar().catch(() => {}), 2500);
     return () => window.clearInterval(t);
-  }, [passoAtual, waEstado, carregar]);
+  }, [passoAtual, waEstado, gerandoQr, carregar]);
 
   async function gerarQrWhatsapp() {
     setGerandoQr(true);

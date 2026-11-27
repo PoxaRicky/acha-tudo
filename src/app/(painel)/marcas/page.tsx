@@ -130,18 +130,55 @@ export default function MarcasPage() {
     },
   };
 
-  function extrairTagDoLink(texto: string) {
+  async function extrairTagDoLink(texto: string) {
     setLinkColado(texto);
     setMsgExtracao(null);
     const limpo = texto.trim();
     if (!limpo || !selecionada) return;
 
-    if (/mercadolivre\.com\/sec\/|amzn\.to\/|shope\.ee\/|s\.shopee\.com\.br\//i.test(limpo)) {
+    if (
+      /meli\.la\/|mercadolivre\.com\/sec\/|amzn\.to\/|shope\.ee\/|s\.shopee\.com\.br\/|s\.click\.aliexpress\.com\//i.test(
+        limpo
+      )
+    ) {
       setMsgExtracao({
         tipo: "aviso",
-        texto:
-          "Esse link está encurtado. Abra ele numa aba do navegador, copie a URL longa da barra de endereço e cole aqui!",
+        texto: "Expandindo link encurtado...",
       });
+      try {
+        const res = await fetch("/api/afiliados/extrair", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: limpo }),
+        });
+        const d = (await res.json()) as {
+          ok?: boolean;
+          campo?: keyof Marca;
+          valor?: string;
+          completo?: boolean;
+          mensagem?: string;
+          erro?: string;
+        };
+        if (d.ok && d.campo && d.valor) {
+          setSelecionada((prev) => (prev ? { ...prev, [d.campo!]: d.valor! } : prev));
+          setMsgExtracao({
+            tipo: d.completo ? "ok" : "aviso",
+            texto: d.mensagem || "Código extraído — agora clique em Salvar!",
+          });
+        } else {
+          setMsgExtracao({
+            tipo: "aviso",
+            texto:
+              d.erro ||
+              "Não foi possível extrair o código desse link encurtado. Abra no navegador e cole a URL longa.",
+          });
+        }
+      } catch {
+        setMsgExtracao({
+          tipo: "aviso",
+          texto: "Falha ao expandir o link encurtado. Tente colar a URL longa final.",
+        });
+      }
       return;
     }
 

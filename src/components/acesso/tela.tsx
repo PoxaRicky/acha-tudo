@@ -203,13 +203,20 @@ export function TelaAcesso({
           <div className="ac-corpo">{children}</div>
         </div>
 
-        <p className="ac-pedagio">
-          Criado por Henrique Campos ·{" "}
-          <a href="https://instagram.com/rique.campos7" target="_blank" rel="noreferrer">
-            @rique.campos7
-          </a>{" "}
-          no Instagram.
-        </p>
+        <div className="ac-pedagio">
+          <div className="ac-autor-pill">
+            <span className="ac-autor-ponto" aria-hidden="true" />
+            <span className="ac-autor-texto font-display">
+              Criado por <span className="ac-autor-nome">Henrique Campos</span>
+            </span>
+          </div>
+          <p className="ac-pedagio-insta">
+            <a href="https://instagram.com/rique.campos7" target="_blank" rel="noreferrer">
+              @rique.campos7
+            </a>{" "}
+            no Instagram
+          </p>
+        </div>
       </main>
     </div>
   );

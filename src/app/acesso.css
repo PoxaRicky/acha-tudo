@@ -104,6 +104,18 @@
   border-radius: 16px;
   background: color-mix(in srgb, var(--ac-superficie) 78%, transparent);
   border: 1px solid color-mix(in srgb, var(--ac-linha) 90%, transparent);
+  animation: ac-entrar 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
+}
+.ac-membro:nth-child(2) { animation-delay: 60ms; }
+.ac-membro:nth-child(3) { animation-delay: 120ms; }
+.ac-membro:nth-child(4) { animation-delay: 180ms; }
+.ac-membro:nth-child(5) { animation-delay: 240ms; }
+.ac-membro:nth-child(6) { animation-delay: 300ms; }
+.ac-membro:hover {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--ac-destaque) 35%, var(--ac-linha));
+  box-shadow: 0 8px 20px -12px rgba(24, 22, 20, 0.25);
 }
 .ac-membro strong {
   display: block;
@@ -166,9 +178,103 @@
 
 .ac-pedagio {
   margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
   text-align: center;
   font-size: 13px;
   color: var(--ac-tinta-3);
+}
+.ac-pedagio-insta {
+  margin: 0;
+}
+.ac-autor-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 15px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ac-superficie) 88%, var(--ac-equipe));
+  border: 1px solid var(--ac-linha);
+  box-shadow: 0 6px 18px -12px rgba(24, 22, 20, 0.28);
+  animation: ac-entrar 560ms cubic-bezier(0.22, 1, 0.36, 1) both, ac-flutuar 4.5s ease-in-out 600ms infinite;
+}
+.ac-autor-ponto {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--ac-ok);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--ac-ok) 55%, transparent);
+  animation: ac-pulso 2.2s ease-out infinite;
+}
+.ac-autor-texto {
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ac-tinta-2);
+}
+.ac-autor-nome {
+  font-weight: 800;
+  background: linear-gradient(
+    110deg,
+    var(--ac-tinta) 0%,
+    var(--ac-tinta) 35%,
+    var(--ac-destaque) 50%,
+    var(--ac-ok) 65%,
+    var(--ac-tinta) 80%,
+    var(--ac-tinta) 100%
+  );
+  background-size: 240% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: ac-brilho-nome 4.2s linear infinite;
+}
+@keyframes ac-entrar {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes ac-flutuar {
+  0%, 100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-3px);
+  }
+}
+@keyframes ac-pulso {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--ac-ok) 55%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 7px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+@keyframes ac-brilho-nome {
+  0% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: -140% 50%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ac-membro,
+  .ac-autor-pill,
+  .ac-autor-ponto,
+  .ac-autor-nome {
+    animation: none;
+  }
 }
 .ac-pedagio a,
 .ac-link {

@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { PageHeader } from "@/components/ui/page-header";
 import { Gaveta } from "@/components/ui/gaveta";
 import {
@@ -92,26 +93,59 @@ export default function ConexoesPage() {
   const [token, setToken] = useState("");
   const [instancia, setInstancia] = useState("");
   const [aviso, setAviso] = useState<string | null>(null);
+  const [aguardandoConexao, setAguardandoConexao] = useState(false);
+  const estadosPreviosRef = useRef<Record<string, string>>({});
+  const [buscaGrupo, setBuscaGrupo] = useState("");
   const [testandoId, setTestandoId] = useState<string | null>(null);
   const [acaoWaId, setAcaoWaId] = useState<string | null>(null);
 
   // API Tokens para IAs / OpenBot
   const [tokensApi, setTokensApi] = useState<ApiTokenItem[]>([]);
   const [nomeNovoToken, setNomeNovoToken] = useState("");
+  const [afiliadosMarca, setAfiliadosMarca] = useState<{
+    amazon_tag?: string;
+    mercadolivre_tag?: string;
+    shopee_id?: string;
+    aliexpress_id?: string;
+    awin_id?: string;
+  } | null>(null);
   const [criandoToken, setCriandoToken] = useState(false);
   const [tokenRecemCriado, setTokenRecemCriado] = useState<string | null>(null);
   const [copiado, setCopiado] = useState(false);
 
   const carregar = useCallback(async () => {
-    const [cnxRes, waRes, tokRes] = await Promise.all([
-      fetch("/api/conexoes"),
-      fetch("/api/whatsapp/baileys").catch(() => null),
-      fetch("/api/tokens").catch(() => null),
+    const [cnxRes, waRes, tokRes, marRes] = await Promise.all([
+      fetch("/api/conexoes", { cache: "no-store" }),
+      fetch("/api/whatsapp/baileys", { cache: "no-store" }).catch(() => null),
+      fetch("/api/tokens", { cache: "no-store" }).catch(() => null),
+      fetch("/api/marcas", { cache: "no-store" }).catch(() => null),
     ]);
     const data = (await cnxRes.json()) as { conexoes: Conexao[] };
     setConexoes(data.conexoes || []);
+    if (marRes && marRes.ok) {
+      const md = (await marRes.json()) as { marcas?: Array<Record<string, string>> };
+      if (md.marcas && md.marcas[0]) {
+        setAfiliadosMarca(md.marcas[0]);
+      }
+    }
     if (waRes && waRes.ok) {
-      setBaileys((await waRes.json()) as StatusBaileys);
+      const waData = (await waRes.json()) as StatusBaileys;
+      const lista = waData.instancias || [];
+      let recemConectado: string | null = null;
+      const novosEstados: Record<string, string> = {};
+      for (const inst of lista) {
+        novosEstados[inst.id] = inst.estado;
+        const prev = estadosPreviosRef.current[inst.id];
+        if (prev && prev !== "conectado" && inst.estado === "conectado") {
+          recemConectado = inst.nome;
+        }
+      }
+      estadosPreviosRef.current = novosEstados;
+      setBaileys(waData);
+      if (recemConectado) {
+        setAviso(`WhatsApp "${recemConectado}" conectado com sucesso!`);
+        setAguardandoConexao(false);
+      }
     }
     if (tokRes && tokRes.ok) {
       const td = (await tokRes.json()) as { tokens?: ApiTokenItem[] };
@@ -123,21 +157,27 @@ export default function ConexoesPage() {
     carregar();
   }, [carregar]);
 
-  // Atualiza automaticamente a cada 3s enquanto alguma instancia estiver aguardando QR ou reconectando
+  // Atualiza automaticamente a cada 2.5s enquanto alguma instancia estiver conectando, aguardando QR ou reconectando
   useEffect(() => {
-    const aguardando = (baileys.instancias || []).some(
-      (i) => i.estado === "aguardando_qr" || i.estado === "reconectando"
-    );
+    const aguardando =
+      aguardandoConexao ||
+      baileys.estado === "aguardando_qr" ||
+      baileys.estado === "reconectando" ||
+      (baileys.instancias || []).some(
+        (i) => i.estado === "aguardando_qr" || i.estado === "reconectando"
+      );
     if (!aguardando) return;
     const t = window.setInterval(() => {
       carregar().catch(() => {});
-    }, 3000);
+    }, 2500);
     return () => window.clearInterval(t);
-  }, [baileys.instancias, carregar]);
+  }, [aguardandoConexao, baileys.estado, baileys.instancias, carregar]);
 
   async function acaoBaileys(acao: "conectar" | "desconectar", instanciaId = "principal") {
     setAcaoWaId(instanciaId);
     setAviso(null);
+    if (acao === "conectar") setAguardandoConexao(true);
+    else setAguardandoConexao(false);
     try {
       const res = await fetch("/api/whatsapp/baileys", {
         method: "POST",
@@ -162,6 +202,7 @@ export default function ConexoesPage() {
     e.preventDefault();
     setAcaoWaId("nova");
     setAviso(null);
+    setAguardandoConexao(true);
     try {
       const res = await fetch("/api/whatsapp/baileys", {
         method: "POST",
@@ -309,6 +350,77 @@ export default function ConexoesPage() {
           <span>{aviso}</span>
         </div>
       )}
+
+      {afiliadosMarca && (() => {
+        const mlVal = (afiliadosMarca.mercadolivre_tag || "").trim();
+        const mlCompleto = mlVal.includes(":") && mlVal.split(":").every((p) => p.trim().length > 0);
+        const lojas = [
+          { nome: "Amazon", ativo: Boolean(afiliadosMarca.amazon_tag?.trim()), incompleto: false, tag: afiliadosMarca.amazon_tag },
+          { nome: "Mercado Livre", ativo: mlCompleto, incompleto: Boolean(mlVal && !mlCompleto), tag: mlVal },
+          { nome: "Shopee", ativo: Boolean(afiliadosMarca.shopee_id?.trim()), incompleto: false, tag: afiliadosMarca.shopee_id },
+          { nome: "AliExpress", ativo: Boolean(afiliadosMarca.aliexpress_id?.trim()), incompleto: false, tag: afiliadosMarca.aliexpress_id },
+          { nome: "Awin", ativo: Boolean(afiliadosMarca.awin_id?.trim()), incompleto: false, tag: afiliadosMarca.awin_id },
+        ];
+        const ativosCount = lojas.filter((l) => l.ativo).length;
+        return (
+          <section className="caixa p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-linha pb-3">
+              <div>
+                <h2 className="font-display text-sm font-bold text-tinta">
+                  Links de Afiliado ({ativosCount}/5 ativos e funcionais)
+                </h2>
+                <p className="text-xs text-tinta-3">
+                  {ativosCount > 0
+                    ? "As ofertas das lojas ativas já saem convertidas com sua tag nos disparos."
+                    : "Nenhuma tag configurada ainda — configure para monetizar seus disparos."}
+                </p>
+              </div>
+              <Link
+                href="/marcas"
+                className="inline-flex h-8 items-center rounded-[8px] border border-linha-forte bg-superficie px-3 text-xs font-semibold text-tinta hover:border-fogo hover:text-fogo"
+              >
+                Configurar em Contas de Afiliado →
+              </Link>
+            </div>
+            <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
+              {lojas.map((l) => (
+                <div
+                  key={l.nome}
+                  className={`rounded-[10px] border p-2.5 text-xs ${
+                    l.ativo
+                      ? "border-ok/35 bg-ok-suave/40"
+                      : l.incompleto
+                      ? "border-aviso/40 bg-aviso/10"
+                      : "border-linha bg-fundo/50"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="font-bold text-tinta">{l.nome}</span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                        l.ativo
+                          ? "bg-ok-suave text-ok"
+                          : l.incompleto
+                          ? "bg-aviso/20 text-aviso"
+                          : "bg-rebaixo text-tinta-3"
+                      }`}
+                    >
+                      {l.ativo ? "Ativo" : l.incompleto ? "Incompleto" : "Sem tag"}
+                    </span>
+                  </div>
+                  <p className="mt-1 truncate font-mono text-[11px] text-tinta-3">
+                    {l.ativo
+                      ? l.tag
+                      : l.incompleto
+                      ? "Falta matt_word:matt_tool"
+                      : "Link vai direto"}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </section>
+        );
+      })()}
 
       {/* MULTI-WHATSAPP BAILEYS (QR CODE) */}
       <section className="space-y-3">
@@ -678,10 +790,17 @@ export default function ConexoesPage() {
             </select>
           </div>
           {tipo === "whatsapp_baileys" && (baileys.grupos?.length || 0) > 0 && (
-            <div>
-              <label className="mb-1 block text-xs font-semibold uppercase tracking-wider text-tinta-3">
+            <div className="space-y-2">
+              <label className="block text-xs font-semibold uppercase tracking-wider text-tinta-3">
                 Escolher grupo conectado ({baileys.grupos?.length})
               </label>
+              <input
+                type="search"
+                value={buscaGrupo}
+                onChange={(e) => setBuscaGrupo(e.target.value)}
+                placeholder={`Pesquisar entre ${baileys.grupos?.length} grupos...`}
+                className="campo !min-h-[34px] !h-9 !py-1 text-xs"
+              />
               <select
                 value={destino}
                 onChange={(e) => {
@@ -696,11 +815,17 @@ export default function ConexoesPage() {
                 className="campo"
               >
                 <option value="">Selecione um grupo do WhatsApp...</option>
-                {baileys.grupos?.map((g) => (
-                  <option key={`${g.instancia || "principal"}:${g.jid}`} value={g.jid}>
-                    {g.nome} ({g.participantes} part.){g.souAdmin ? " ★ Admin" : ""}
-                  </option>
-                ))}
+                {baileys.grupos
+                  ?.filter(
+                    (g) =>
+                      !buscaGrupo.trim() ||
+                      g.nome.toLowerCase().includes(buscaGrupo.trim().toLowerCase())
+                  )
+                  .map((g) => (
+                    <option key={`${g.instancia || "principal"}:${g.jid}`} value={g.jid}>
+                      {g.nome} ({g.participantes} part.){g.souAdmin ? " ★ Admin" : ""}
+                    </option>
+                  ))}
               </select>
             </div>
           )}

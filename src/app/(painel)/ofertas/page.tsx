@@ -175,9 +175,17 @@ export default function OfertasPage() {
     setDisparandoId(id);
     setFeedback(null);
     try {
-      const res = await fetch(`/api/ofertas/${id}/disparar`, { method: "POST" });
-      const data = (await res.json()) as { detalhe?: string; status?: string };
-      setFeedback(data.detalhe || `Status: ${data.status}`);
+      const res = await fetch(`/api/ofertas/${id}/disparar`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ignorar_travas: true }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        detalhe?: string;
+        erro?: string;
+        status?: string;
+      };
+      setFeedback(data.detalhe || data.erro || `Status: ${data.status || res.status}`);
       await carregar();
     } finally {
       setDisparandoId(null);
@@ -432,7 +440,7 @@ export default function OfertasPage() {
             <article key={o.id} className="caixa caixa-viva flex flex-col overflow-hidden">
               <div className="relative aspect-[16/10] w-full overflow-hidden border-b border-linha bg-rebaixo">
                 {o.imagem_url ? (
-                  <img src={o.imagem_url} alt={o.titulo} className="h-full w-full object-cover" />
+                  <img src={o.imagem_url} alt={o.titulo} className="h-full w-full bg-white object-contain p-2" />
                 ) : (
                   <div className="grid h-full w-full place-items-center text-tinta-3">
                     <Flame className="h-8 w-8 opacity-40" />
@@ -523,10 +531,15 @@ export default function OfertasPage() {
                   </button>
 
                   <a
-                    href={`/ir/${o.id}`}
+                    href={
+                      /^https?:\/\//i.test(o.url_afiliado || o.url_original || "")
+                        ? o.url_afiliado || o.url_original
+                        : `/ir/${o.id}`
+                    }
                     target="_blank"
                     rel="noreferrer"
-                    aria-label="Abrir link"
+                    aria-label="Abrir link direto"
+                    title="Abrir link direto da oferta"
                     className="grid h-9 w-9 shrink-0 place-items-center rounded-[9px] border border-linha-forte text-tinta-3 hover:text-tinta"
                   >
                     <ExternalLink className="h-3.5 w-3.5" />

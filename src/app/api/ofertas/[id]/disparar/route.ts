@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { gerarId, getDb, type Marca, type Oferta } from "@/lib/db";
 import { dispararOferta } from "@/lib/disparador";
 import { formatarMensagemOferta } from "@/lib/parser";
-import { extrairMetadadosUrl } from "@/lib/scraper-og";
+import { extrairMetadadosUrl, otimizarImagemProduto } from "@/lib/scraper-og";
 
 export const dynamic = "force-dynamic";
 
@@ -39,9 +39,10 @@ async function _POST(
       .prepare("SELECT * FROM marcas WHERE id = ?")
       .get(oferta.marca_id) as Marca | undefined;
 
-    if (!oferta.imagem_url && /^https?:\/\//i.test(oferta.url_original || "")) {
+    const urlParaFoto = oferta.url_original || oferta.url_afiliado || "";
+    if (!oferta.imagem_url && /^https?:\/\//i.test(urlParaFoto)) {
       try {
-        const meta = await extrairMetadadosUrl(oferta.url_original);
+        const meta = await extrairMetadadosUrl(urlParaFoto);
         if (meta.imagemUrl) {
           oferta.imagem_url = meta.imagemUrl;
           db.prepare("UPDATE ofertas SET imagem_url = ? WHERE id = ?").run(meta.imagemUrl, oferta.id);
@@ -51,9 +52,13 @@ async function _POST(
       }
     }
 
+    if (oferta.imagem_url) {
+      oferta.imagem_url = otimizarImagemProduto(oferta.imagem_url);
+    }
+
     const templatePadrao =
       marca?.template_mensagem ||
-      "🔥 *{{titulo}}*\n\n💰 {{bloco_preco}}\n{{bloco_cupom}}\n\n🛒 {{link}}";
+      "{{chamada}}\n*{{titulo}}*\n\n{{bloco_preco}}\n{{bloco_cupom}}\n\n🛒 *Comprar em {{loja}}:*\n{{link}}";
 
     const mensagem =
       body.mensagem_custom?.trim() || formatarMensagemOferta(oferta, templatePadrao);

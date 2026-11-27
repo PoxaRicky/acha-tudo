@@ -394,12 +394,14 @@ function seedInitialData(db: DatabaseSync) {
   const agora = new Date().toISOString();
   const marcaPrincipalId = "mrc_principal";
   const templatePadrao = [
+    "{{chamada}}",
     "*{{titulo}}*",
     "",
     "{{bloco_preco}}",
     "{{bloco_cupom}}",
-    "Loja: {{loja}}",
-    "Pegar oferta: {{link}}",
+    "",
+    "🛒 *Comprar em {{loja}}:*",
+    "{{link}}",
   ].join("\n");
 
   db.prepare(`

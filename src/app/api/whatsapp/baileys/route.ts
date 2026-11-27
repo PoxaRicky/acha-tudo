@@ -14,7 +14,8 @@ function headers() {
 export async function GET(req: Request) {
   const usuario = await usuarioAtual();
   const ehDono = ehUsuarioPrincipal(usuario?.id);
-  const prefixo = usuario && !ehDono ? `u_${usuario.id}_` : "";
+  const uidEscopo = usuario && !ehDono ? usuario.id : "";
+  const prefixo = uidEscopo ? `u_${uidEscopo}_` : "";
 
   const { searchParams } = new URL(req.url);
   const conviteJid = searchParams.get("convite");
@@ -42,8 +43,11 @@ export async function GET(req: Request) {
     if (instancia) qsGrupos.set("instancia", instancia);
     if (forcar === "1") qsGrupos.set("forcar", "1");
     const gruposUrl = `${WA_URL}/grupos${qsGrupos.toString() ? `?${qsGrupos.toString()}` : ""}`;
+    const statusUrl = uidEscopo
+      ? `${WA_URL}/status?usuario_id=${encodeURIComponent(uidEscopo)}`
+      : `${WA_URL}/status`;
     const [stRes, grRes] = await Promise.all([
-      fetch(`${WA_URL}/status`, { headers: headers(), signal: controller.signal, cache: "no-store" }),
+      fetch(statusUrl, { headers: headers(), signal: controller.signal, cache: "no-store" }),
       fetch(gruposUrl, { headers: headers(), signal: controller.signal, cache: "no-store" }).catch(() => null),
     ]);
     clearTimeout(timer);
@@ -91,7 +95,8 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   const usuario = await usuarioAtual();
   const ehDono = ehUsuarioPrincipal(usuario?.id);
-  const prefixo = usuario && !ehDono ? `u_${usuario.id}_` : "";
+  const uidEscopo = usuario && !ehDono ? usuario.id : "";
+  const prefixo = uidEscopo ? `u_${uidEscopo}_` : "";
 
   const body = (await req.json().catch(() => ({}))) as {
     acao?: "conectar" | "desconectar" | "espelho" | "enviar";
@@ -102,9 +107,13 @@ export async function POST(req: Request) {
     destino?: string;
     texto?: string;
     imagem_url?: string;
+    usuario_id?: string;
   };
   const acao = body.acao || "conectar";
   const payload = { ...body };
+  if (acao === "espelho") {
+    payload.usuario_id = uidEscopo;
+  }
   if (prefixo && (acao === "conectar" || acao === "desconectar" || acao === "enviar")) {
     const rawInst = payload.instancia || "principal";
     payload.instancia = rawInst.startsWith(prefixo) ? rawInst : `${prefixo}${rawInst}`;

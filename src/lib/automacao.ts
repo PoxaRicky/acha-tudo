@@ -1,8 +1,9 @@
 import { gerarId, getConfigOperacao, type Fonte, type Marca } from "./db";
-import { getDbV4, getConfigAutomacao, registrarLogAutomacao, type MonitorPreco } from "./db-v4";
+import { getDbV4, getConfigAutomacao, registrarLogAutomacao, salvarConfigAutomacao, type MonitorPreco } from "./db-v4";
 import { registrarPrecoHistorico } from "./db-v3";
 import { coletarFonteRss } from "./coletor";
-import { dispararOferta } from "./disparador";
+import { dispararOferta, enviarAlertaSistema } from "./disparador";
+import { passaFiltroQualidade } from "./parser";
 import { extrairMetadadosUrl } from "./scraper-og";
 import { converterLinkAfiliado, detectarLoja, extrairHashDedup } from "./afiliado";
 import { finalizarLinkAfiliado } from "./shopee-api";
@@ -98,6 +99,27 @@ export async function checarMonitor(monitorId: string): Promise<ResultadoMonitor
           `[Monitor de Preco] ${titulo} atingiu R$ ${precoDetectado.toFixed(2)} (alvo R$ ${monitor.preco_alvo.toFixed(2)})`,
           agora
         );
+        // Notifica contatos VIP no CRM interessados neste produto
+        try {
+          const vips = db
+            .prepare("SELECT id, nome, desejo_produto, desejo_preco_max FROM crm_contatos WHERE status = 'ativo' AND desejo_produto != ''")
+            .all() as unknown as Array<{ id: string; nome: string; desejo_produto: string; desejo_preco_max: number }>;
+          const tituloLower = titulo.toLowerCase();
+          for (const v of vips) {
+            const termo = v.desejo_produto.trim().toLowerCase();
+            if (!termo || !tituloLower.includes(termo)) continue;
+            if (v.desejo_preco_max > 0 && precoDetectado > v.desejo_preco_max) continue;
+            db.prepare("UPDATE crm_contatos SET status = 'avisado', notas = COALESCE(notas, '') || ? WHERE id = ?").run(
+              `\n[${agora.slice(0, 10)}] Alvo atingido: ${titulo} (R$ ${precoDetectado.toFixed(2)})`,
+              v.id
+            );
+            await enviarAlertaSistema(
+              `🎯 *Pedido VIP atingido!*\nCliente: *${v.nome}*\nProduto: ${titulo}\nPreço: *R$ ${precoDetectado.toFixed(2)}*\nLink: ${conv.urlAfiliado}`
+            );
+          }
+        } catch {
+          /* nao bloqueia monitor */
+        }
       }
     }
   }
@@ -120,6 +142,8 @@ export async function executarCicloAutomacao(forcar = false) {
   if (!forcar && !cfg.ativo) {
     return { executado: false, motivo: "Piloto automatico desligado." };
   }
+
+  salvarConfigAutomacao({ ultimo_ciclo: new Date().toISOString() });
 
   let ofertasColetadas = 0;
   let monitoresChecados = 0;
@@ -158,39 +182,56 @@ export async function executarCicloAutomacao(forcar = false) {
     notas.push(`Monitores: ${monitoresChecados} checados, ${alertasDisparados} alertas`);
   }
 
-  if (cfg.auto_aprovar_desconto_min > 0) {
+  if (cfg.disparar_aprovadas || cfg.auto_aprovar_desconto_min > 0 || cfg.desconto_min_qualidade > 0 || cfg.palavras_proibidas || cfg.exigir_imagem) {
+    const marcaRef = db.prepare("SELECT * FROM marcas LIMIT 1").get() as unknown as Marca | undefined;
+    const descMin = Math.max(cfg.auto_aprovar_desconto_min, cfg.desconto_min_qualidade);
     const novas = db
-      .prepare("SELECT id, loja, url_afiliado, desconto_pct FROM ofertas WHERE status = 'nova' AND COALESCE(desconto_pct, 0) >= ? LIMIT 15")
-      .all(cfg.auto_aprovar_desconto_min) as unknown as Array<{
+      .prepare("SELECT id, titulo, loja, url_afiliado, desconto_pct, imagem_url FROM ofertas WHERE status = 'nova' AND COALESCE(desconto_pct, 0) >= ? ORDER BY criado_em ASC LIMIT 20")
+      .all(descMin) as unknown as Array<{
         id: string;
+        titulo: string;
         loja: string;
         url_afiliado: string;
         desconto_pct: number;
+        imagem_url: string;
       }>;
     let autoAprovadas = 0;
     for (const n of novas) {
+      const qual = passaFiltroQualidade(n, cfg);
+      if (!qual.ok) {
+        db.prepare("UPDATE ofertas SET status = 'descartada' WHERE id = ?").run(n.id);
+        continue;
+      }
       if (cfg.auto_aprovar_so_afiliado) {
         const u = (n.url_afiliado || "").toLowerCase();
-        const ehDireto =
-          (n.loja === "amazon" && /amazon\./.test(u)) ||
-          (n.loja === "mercadolivre" && /mercadoli(vre|bre)\.com/.test(u)) ||
-          (n.loja === "shopee" && /(shopee\.com\.br|s\.shopee\.com\.br)/.test(u)) ||
-          (n.loja === "aliexpress" && /(aliexpress\.com|s\.click\.aliexpress\.com)/.test(u)) ||
-          (n.loja === "awin" && /awin1\.com/.test(u));
-        if (!ehDireto) continue;
+        const temTag =
+          (n.loja === "amazon" && /amazon\./.test(u) && Boolean(marcaRef?.amazon_tag?.trim())) ||
+          (n.loja === "mercadolivre" && /mercadoli(vre|bre)\.com/.test(u) && Boolean(marcaRef?.mercadolivre_tag?.trim())) ||
+          (n.loja === "shopee" && /(shopee\.com\.br|s\.shopee\.com\.br)/.test(u) && Boolean(marcaRef?.shopee_id?.trim())) ||
+          (n.loja === "aliexpress" && /(aliexpress\.com|s\.click\.aliexpress\.com)/.test(u) && Boolean(marcaRef?.aliexpress_id?.trim())) ||
+          (n.loja === "awin" && /(awin1\.com|magazineluiza\.com\.br|magalu\.com|kabum\.com\.br|nike\.com\.br|netshoes\.com\.br)/.test(u) && Boolean(marcaRef?.awin_id?.trim()));
+        if (!temTag) continue;
       }
-      db.prepare("UPDATE ofertas SET status = 'aprovada' WHERE id = ?").run(n.id);
-      autoAprovadas++;
+      if (cfg.disparar_aprovadas || cfg.auto_aprovar_desconto_min > 0) {
+        db.prepare("UPDATE ofertas SET status = 'aprovada' WHERE id = ?").run(n.id);
+        autoAprovadas++;
+      }
     }
-    if (autoAprovadas > 0) notas.push(`Auto-aprovadas: +${autoAprovadas}`);
+    if (autoAprovadas > 0) notas.push(`Fila: +${autoAprovadas} aprovadas`);
   }
 
   if (cfg.disparar_aprovadas) {
     const aprovadas = db
       .prepare("SELECT id FROM ofertas WHERE status = 'aprovada' ORDER BY criado_em ASC LIMIT 3")
       .all() as unknown as Array<{ id: string }>;
-    for (const o of aprovadas) {
-      const r = await dispararOferta(o.id);
+    const minMs = Math.max(0, cfg.jitter_min_seg) * 1000;
+    const maxMs = Math.max(minMs, cfg.jitter_max_seg * 1000);
+    for (let idx = 0; idx < aprovadas.length; idx++) {
+      if (idx > 0 && maxMs > 0 && !op.modo_teste) {
+        const espera = minMs + Math.floor(Math.random() * (maxMs - minMs + 1));
+        await new Promise((res) => setTimeout(res, Math.min(espera, 45_000)));
+      }
+      const r = await dispararOferta(aprovadas[idx].id);
       if (r.ok) enviosFeitos++;
     }
     notas.push(`Disparos: ${enviosFeitos} (${op.modo_teste ? "simulacao" : "producao"})`);

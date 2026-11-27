@@ -77,7 +77,20 @@ export default function FontesPage() {
   const [waNumero, setWaNumero] = useState<string | null>(null);
   const [grupos, setGrupos] = useState<GrupoWa[]>([]);
   const [espelhados, setEspelhados] = useState<string[]>([]);
+  const [espelhosDetalhes, setEspelhosDetalhes] = useState<Record<string, string>>({});
   const [buscaGrupo, setBuscaGrupo] = useState("");
+
+  function formatarHorarioEspelho(iso?: string | null): string {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    return d.toLocaleString("pt-BR", {
+      day: "2-digit",
+      month: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }
   const [salvandoEspelho, setSalvandoEspelho] = useState(false);
   const [aviso, setAviso] = useState<string | null>(null);
 
@@ -270,11 +283,13 @@ export default function FontesPage() {
         numero?: string | null;
         grupos?: GrupoWa[];
         grupos_espelhados?: string[];
+        espelhos_detalhes?: Record<string, string>;
       };
       setWaEstado(dw.estado || "desconectado");
       setWaNumero(dw.numero || null);
       setGrupos(dw.grupos || []);
       setEspelhados(dw.grupos_espelhados || []);
+      setEspelhosDetalhes(dw.espelhos_detalhes || {});
     }
 
     if (resCfg && resCfg.ok) {
@@ -302,12 +317,16 @@ export default function FontesPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ acao: "espelho", grupos: proximo }),
       });
-      const d = (await res.json().catch(() => ({}))) as { importadas_historico?: number };
+      const d = (await res.json().catch(() => ({}))) as {
+        espelhos_detalhes?: Record<string, string>;
+      };
+      if (d.espelhos_detalhes) setEspelhosDetalhes(d.espelhos_detalhes);
+      const horarioFmt = formatarHorarioEspelho(
+        d.espelhos_detalhes?.[jid] || new Date().toISOString()
+      );
       setAviso(
         proximo.includes(jid)
-          ? `Grupo espelhado ativado${
-              d.importadas_historico ? ` (${d.importadas_historico} msg(s) recentes importadas)` : ""
-            }!`
+          ? `Espelhamento ativado em ${horarioFmt}! Ofertas enviadas a partir de agora cairão automaticamente na Esteira.`
           : "Espelhamento removido do grupo."
       );
     } finally {
@@ -606,6 +625,7 @@ export default function FontesPage() {
           <div className="mt-4 flex flex-wrap gap-2 border-t border-linha pt-3.5">
             {espelhados.map((jid) => {
               const g = grupos.find((x) => x.jid === jid);
+              const desde = formatarHorarioEspelho(espelhosDetalhes[jid]);
               return (
                 <span
                   key={jid}
@@ -613,6 +633,11 @@ export default function FontesPage() {
                 >
                   <span className="h-1.5 w-1.5 rounded-full bg-ok" />
                   <span>{g?.nome || jid}</span>
+                  {desde && (
+                    <span className="font-mono text-[10.5px] font-normal text-ok/85">
+                      · desde {desde}
+                    </span>
+                  )}
                   <button
                     type="button"
                     onClick={() => alternarGrupoEspelho(jid)}
@@ -646,7 +671,7 @@ export default function FontesPage() {
             {fontes.filter((f) => f.ativa === 1).length + espelhados.length} ativa(s)
           </span>
         </div>
-        {fontes.filter((f) => f.ativa === 1).length > 0 && (
+        {(fontes.filter((f) => f.ativa === 1).length > 0 || espelhados.length > 0) && (
           <div className="mt-3 flex flex-wrap gap-2 border-t border-linha pt-3">
             {fontes
               .filter((f) => f.ativa === 1)
@@ -667,6 +692,24 @@ export default function FontesPage() {
                   </button>
                 </span>
               ))}
+            {espelhados.map((jid) => {
+              const g = grupos.find((x) => x.jid === jid);
+              const desde = formatarHorarioEspelho(espelhosDetalhes[jid]);
+              return (
+                <span
+                  key={`ativa-${jid}`}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-ok/30 bg-ok-suave px-3 py-1 text-xs font-semibold text-ok"
+                >
+                  <span className="h-1.5 w-1.5 rounded-full bg-ok" />
+                  <span>WA · {g?.nome || jid}</span>
+                  {desde && (
+                    <span className="font-mono text-[10.5px] font-normal text-ok/85">
+                      ({desde})
+                    </span>
+                  )}
+                </span>
+              );
+            })}
           </div>
         )}
       </section>
@@ -987,6 +1030,9 @@ export default function FontesPage() {
                     <p className="truncate text-xs font-semibold text-tinta">{g.nome}</p>
                     <p className="text-[11px] text-tinta-3">
                       {g.participantes} membros {g.souAdmin ? "· Você é Admin" : ""}
+                      {ativo && espelhosDetalhes[g.jid]
+                        ? ` · Selecionado em ${formatarHorarioEspelho(espelhosDetalhes[g.jid])}`
+                        : ""}
                     </p>
                   </div>
                   <button

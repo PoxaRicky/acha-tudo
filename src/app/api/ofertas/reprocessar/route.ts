@@ -2,6 +2,12 @@ import { comContextoUsuario } from "@/lib/auth";
 import { NextResponse } from "next/server";
 import { getDb, type Marca, type Oferta } from "@/lib/db";
 import { converterLinkAfiliado } from "@/lib/afiliado";
+import {
+  mapearLojaPorDominio,
+  RE_URL_INSTITUCIONAL,
+  resolverLinkLojaReal,
+  resolverProdutoNaLojaPorBusca,
+} from "@/lib/coletor";
 import { finalizarLinkAfiliado } from "@/lib/shopee-api";
 
 export const dynamic = "force-dynamic";
@@ -15,15 +21,44 @@ async function _POST() {
 
   const pendentes = db
     .prepare("SELECT * FROM ofertas WHERE status IN ('nova', 'aprovada')")
-    .all() as unknown as Oferta[];
+    .all() as unknown as (Oferta & { origem_label?: string })[];
 
   let atualizadas = 0;
   for (const o of pendentes) {
-    const base = o.url_original || o.url_afiliado;
-    if (!base) continue;
+    let baseInicial = o.url_original || o.url_afiliado;
+    if (!baseInicial) continue;
+
+    // Se tinha pego link institucional de rodape ou ficou preso no Promobit/portal
+    if (RE_URL_INSTITUCIONAL.test(baseInicial)) {
+      if ((!o.preco || o.preco <= 0) && !o.cupom) {
+        db.prepare("UPDATE ofertas SET status = 'descartada' WHERE id = ?").run(o.id);
+        atualizadas++;
+        continue;
+      }
+      const lojaInferida = mapearLojaPorDominio(o.origem_label || "", o.titulo);
+      const recuperada = await resolverProdutoNaLojaPorBusca(o.titulo, lojaInferida, o.origem_label || "");
+      if (recuperada) baseInicial = recuperada;
+    }
+
+    let base = await resolverLinkLojaReal(baseInicial);
+    if (/promobit\.com\.br|canaltech\.com\.br|adrenaline\.com\.br|tudocelular\.com|tecnoblog\.net/i.test(base)) {
+      if ((!o.preco || o.preco <= 0) && !o.cupom) {
+        db.prepare("UPDATE ofertas SET status = 'descartada' WHERE id = ?").run(o.id);
+        atualizadas++;
+        continue;
+      }
+      const lojaInferida = mapearLojaPorDominio(o.origem_label || "", o.titulo);
+      const porBusca = await resolverProdutoNaLojaPorBusca(o.titulo, lojaInferida, o.origem_label || "");
+      if (porBusca) base = porBusca;
+    }
+
     const conv = await finalizarLinkAfiliado(converterLinkAfiliado(base, marca), base);
-    if (conv.urlAfiliado && (conv.urlAfiliado !== o.url_afiliado || conv.loja !== o.loja)) {
-      db.prepare("UPDATE ofertas SET url_afiliado = ?, loja = ? WHERE id = ?").run(
+    if (
+      conv.urlAfiliado &&
+      (base !== o.url_original || conv.urlAfiliado !== o.url_afiliado || conv.loja !== o.loja)
+    ) {
+      db.prepare("UPDATE ofertas SET url_original = ?, url_afiliado = ?, loja = ? WHERE id = ?").run(
+        base,
         conv.urlAfiliado,
         conv.loja,
         o.id

@@ -84,6 +84,8 @@ function fmt(v: number) {
 export default function FilaPage() {
   const [config, setConfig] = useState<ConfigOperacao | null>(null);
   const [autoCfg, setAutoCfg] = useState<ConfigAutomacao | null>(null);
+  const [proximoCicloEm, setProximoCicloEm] = useState<number | null>(null);
+  const [segundosRestantes, setSegundosRestantes] = useState<number | null>(null);
   const [ofertas, setOfertas] = useState<OfertaEsteira[]>([]);
   const [enviosHoje, setEnviosHoje] = useState(0);
   const [gruposWa, setGruposWa] = useState<
@@ -118,7 +120,20 @@ export default function FilaPage() {
   } | null>(null);
   const [aviso, setAviso] = useState<string | null>(null);
   const [afiliados, setAfiliados] = useState<MarcaAfiliados>({});
-  const [soComAfiliado, setSoComAfiliado] = useState(false);
+  const [soComAfiliado, setSoComAfiliado] = useState<boolean>(() => {
+    if (typeof window === "undefined") return true;
+    const saved = window.localStorage.getItem("achatudo_so_com_afiliado");
+    return saved === null ? true : saved === "true";
+  });
+  function alternarSoComAfiliado() {
+    setSoComAfiliado((prev) => {
+      const next = !prev;
+      if (typeof window !== "undefined") {
+        window.localStorage.setItem("achatudo_so_com_afiliado", String(next));
+      }
+      return next;
+    });
+  }
   const [buscaOferta, setBuscaOferta] = useState("");
   const [filtroLoja, setFiltroLoja] = useState("todas");
   const [reprocessando, setReprocessando] = useState(false);
@@ -137,11 +152,22 @@ export default function FilaPage() {
       fetch("/api/marcas").catch(() => null),
     ]);
     const dataFila = (await resFila.json()) as { envios_hoje: number; config: ConfigOperacao };
-    const dataAuto = (await resAuto.json()) as { config: ConfigAutomacao };
+    const dataAuto = (await resAuto.json()) as {
+      config: ConfigAutomacao;
+      proximo_ciclo_em?: number | null;
+      servidor_agora?: number;
+    };
     const dataOfertas = (await resOfertas.json()) as { ofertas: OfertaEsteira[] };
     setEnviosHoje(dataFila.envios_hoje || 0);
     setConfig(dataFila.config);
     setAutoCfg(dataAuto.config);
+    if (dataAuto.config?.ativo && dataAuto.proximo_ciclo_em) {
+      const offset = dataAuto.servidor_agora ? Date.now() - dataAuto.servidor_agora : 0;
+      setProximoCicloEm(dataAuto.proximo_ciclo_em + offset);
+    } else {
+      setProximoCicloEm(null);
+      setSegundosRestantes(null);
+    }
     const lista = dataOfertas.ofertas || [];
     const ocultos = idsEmLimpezaRef.current;
     setOfertas(
@@ -186,6 +212,23 @@ export default function FilaPage() {
     }, 15000);
     return () => window.clearInterval(id);
   }, [carregar]);
+
+  useEffect(() => {
+    if (!autoCfg?.ativo || !proximoCicloEm) {
+      setSegundosRestantes(null);
+      return;
+    }
+    const atualizar = () => {
+      const diff = Math.max(0, Math.ceil((proximoCicloEm - Date.now()) / 1000));
+      setSegundosRestantes(diff);
+      if (diff === 0) {
+        carregar().catch(() => {});
+      }
+    };
+    atualizar();
+    const t = window.setInterval(atualizar, 1000);
+    return () => window.clearInterval(t);
+  }, [autoCfg?.ativo, proximoCicloEm, carregar]);
 
   useEffect(() => {
     if (!limpezaPendente) return;
@@ -247,6 +290,13 @@ export default function FilaPage() {
   async function moverPara(id: string, destino: ColunaId) {
     const atual = ofertas.find((o) => o.id === id);
     if (!atual || atual.status === destino) return;
+
+    if (destino === "enviada" && soComAfiliado && statusAfiliadoOferta(atual) !== "ok") {
+      setAviso(
+        "Bloqueado: esta oferta não possui sua tag de afiliado. Desmarque a chave 'Somente afiliados' se quiser disparar mesmo assim."
+      );
+      return;
+    }
 
     setAcaoId(id);
     setAviso(null);
@@ -471,7 +521,10 @@ export default function FilaPage() {
       (l === "mercadolivre" && /mercadoli(vre|bre)\.com/.test(url)) ||
       (l === "shopee" && /(shopee\.com\.br|s\.shopee\.com\.br)/.test(url)) ||
       (l === "aliexpress" && /(aliexpress\.com|s\.click\.aliexpress\.com)/.test(url)) ||
-      (l === "awin" && /awin1\.com/.test(url));
+      (l === "awin" &&
+        /(awin1\.com|magazineluiza\.com\.br|magalu\.com|kabum\.com\.br|nike\.com\.br|netshoes\.com\.br)/.test(
+          url
+        ));
 
     if (!ehLinkLojaDireto) {
       return "agregador";
@@ -501,8 +554,12 @@ export default function FilaPage() {
   const gruposFiltradosDestino = gruposWa.filter((g) =>
     g.nome.toLowerCase().includes(buscaDestino.trim().toLowerCase())
   );
-  const atalhosGrupos = gruposWa.filter((g) => g.souAdmin).slice(0, 6);
-  const pillsDestinos = atalhosGrupos.length > 0 ? atalhosGrupos : gruposWa.slice(0, 5);
+  const atalhosGrupos = gruposFiltradosDestino.filter((g) => g.souAdmin).slice(0, 6);
+  const pillsDestinos = buscaDestino.trim()
+    ? gruposFiltradosDestino.slice(0, 8)
+    : atalhosGrupos.length > 0
+    ? atalhosGrupos
+    : gruposWa.slice(0, 5);
 
   const colunas: Array<{
     id: ColunaId;
@@ -657,6 +714,20 @@ export default function FilaPage() {
               Busca a cada <strong className="num text-tinta">{autoCfg?.intervalo_minutos ?? 5} min</strong>
             </span>
           </div>
+          {autoCfg?.ativo && segundosRestantes !== null && (
+            <>
+              <span className="hidden text-linha-forte sm:inline">|</span>
+              <div className="inline-flex items-center gap-1.5 rounded-full bg-ok-suave px-2.5 py-0.5 font-mono text-[11px] font-bold text-ok">
+                <span>
+                  {segundosRestantes > 0
+                    ? `Próximo disparo: ${String(Math.floor(segundosRestantes / 60)).padStart(2, "0")}:${String(
+                        segundosRestantes % 60
+                      ).padStart(2, "0")}`
+                    : "Disparando ciclo..."}
+                </span>
+              </div>
+            </>
+          )}
           <span className="hidden text-linha-forte sm:inline">|</span>
           <div className="flex items-center gap-1.5 text-tinta-2">
             <ShieldCheck className="h-4 w-4 text-fogo" />
@@ -696,15 +767,27 @@ export default function FilaPage() {
           </select>
           <button
             type="button"
-            onClick={() => setSoComAfiliado((v) => !v)}
-            className={`inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition ${
+            role="switch"
+            aria-checked={soComAfiliado}
+            onClick={alternarSoComAfiliado}
+            className={`inline-flex h-8 items-center gap-2 rounded-full border px-3 text-xs font-semibold transition ${
               soComAfiliado
                 ? "border-ok bg-ok-suave text-ok"
-                : "border-linha bg-fundo text-tinta-2 hover:border-linha-forte hover:text-tinta"
+                : "border-linha-forte bg-fundo text-tinta-2 hover:border-fogo hover:text-tinta"
             }`}
           >
-            <Check className="h-3.5 w-3.5" />
-            <span>Só com afiliado</span>
+            <span
+              className={`relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition ${
+                soComAfiliado ? "bg-ok" : "bg-linha-forte"
+              }`}
+            >
+              <span
+                className={`inline-block h-3 w-3 rounded-full bg-white shadow-xs transition ${
+                  soComAfiliado ? "translate-x-3.5" : "translate-x-0.5"
+                }`}
+              />
+            </span>
+            <span>Disparar só afiliados</span>
           </button>
           <button
             type="button"
@@ -735,6 +818,18 @@ export default function FilaPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {waConectado && gruposWa.length > 0 && (
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-tinta-3" />
+                <input
+                  type="search"
+                  value={buscaDestino}
+                  onChange={(e) => setBuscaDestino(e.target.value)}
+                  placeholder="Pesquisar grupo..."
+                  className="h-8 w-44 rounded-[8px] border border-linha-forte bg-superficie pl-8 pr-2 text-xs text-tinta placeholder:text-tinta-3 focus:border-fogo focus:outline-none"
+                />
+              </div>
+            )}
             {instanciasWa.length > 0 && (
               <select
                 value={instanciaAtiva}
@@ -1011,15 +1106,37 @@ export default function FilaPage() {
 
                       <div className="mt-3 flex items-center justify-between border-t border-linha pt-2.5">
                         {col.id === "nova" && (
-                          <button
-                            type="button"
-                            disabled={acaoId === o.id}
-                            onClick={() => moverPara(o.id, "aprovada")}
-                            className="inline-flex w-full items-center justify-center gap-1.5 rounded-[8px] border border-linha-forte bg-fundo py-1.5 text-xs font-semibold text-tinta transition hover:border-fogo hover:text-fogo disabled:opacity-50"
-                          >
-                            <span>Enviar para Fila</span>
-                            <ArrowRight className="h-3.5 w-3.5" />
-                          </button>
+                          <div className="flex w-full items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={acaoId === o.id}
+                              onClick={() => moverPara(o.id, "aprovada")}
+                              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-[8px] border border-linha-forte bg-fundo py-1.5 text-xs font-semibold text-tinta transition hover:border-fogo hover:text-fogo disabled:opacity-50"
+                            >
+                              <span>Enviar para Fila</span>
+                              <ArrowRight className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={acaoId === o.id}
+                              onClick={async () => {
+                                setAcaoId(o.id);
+                                setOfertas((prev) => prev.filter((x) => x.id !== o.id));
+                                try {
+                                  await fetch(`/api/ofertas/${o.id}`, { method: "DELETE" });
+                                  setAviso("Oferta captada excluída.");
+                                } finally {
+                                  setAcaoId(null);
+                                  carregar().catch(() => {});
+                                }
+                              }}
+                              title="Excluir oferta captada"
+                              aria-label="Excluir oferta captada"
+                              className="grid h-8 w-8 shrink-0 place-items-center rounded-[8px] border border-linha-forte bg-fundo text-tinta-3 transition hover:border-perigo hover:text-perigo disabled:opacity-50"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
                         )}
                         {col.id === "aprovada" && (
                           <button
