@@ -306,7 +306,10 @@ export function formatarMensagemOferta(
     CHAMADAS_COPY[Math.abs(oferta.titulo.length + Math.round(oferta.preco)) % CHAMADAS_COPY.length];
 
   const blocoCupom = oferta.cupom ? `🎟️ Cupom: *${oferta.cupom}*` : "";
-  const tituloLimpo = limparTituloOferta(oferta.titulo) || oferta.titulo;
+  const tituloLimpo = (limparTituloOferta(oferta.titulo) || oferta.titulo)
+    .replace(/[*_~`]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
   const linkLimpo = limparUrlPlaceholder(oferta.url_afiliado);
 
   const mapa: Record<string, string> = {

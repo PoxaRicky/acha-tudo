@@ -828,29 +828,37 @@ const server = http.createServer(async (req, res) => {
         : `${destinoRaw.replace(/\D/g, "")}@s.whatsapp.net`;
 
       const dataImgRaw = imagemBase64 || (imagemUrl.startsWith("data:image/") ? imagemUrl : "");
+      const imgNorm = imagemUrl.startsWith("//") ? `https:${imagemUrl}` : imagemUrl;
       let sent;
       if (dataImgRaw) {
         try {
           const limpo = dataImgRaw.replace(/^data:image\/[\w+-]+;base64,/, "");
           const buf = Buffer.from(limpo, "base64");
-          sent = await inst.sock.sendMessage(jid, { image: buf, caption: texto });
+          if (buf.length > 100) {
+            sent = await inst.sock.sendMessage(jid, { image: buf, caption: texto });
+          }
         } catch {
-          sent = await inst.sock.sendMessage(jid, { text: texto });
+          /* fallback abaixo */
         }
-      } else if (imagemUrl && /^https?:\/\//i.test(imagemUrl)) {
+      } else if (imgNorm && /^https?:\/\//i.test(imgNorm)) {
         try {
-          const imgRes = await fetch(imagemUrl, {
+          const imgRes = await fetch(imgNorm, {
+            redirect: "follow",
             headers: {
               "User-Agent":
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-              Accept: "image/*,*/*;q=0.8",
+              Accept: "image/avif,image/webp,image/apng,image/jpeg,image/png,image/*,*/*;q=0.8",
             },
             signal: AbortSignal.timeout(10000),
           });
-          if (imgRes.ok) {
+          const ct = (imgRes.headers.get("content-type") || "").toLowerCase();
+          if (
+            imgRes.ok &&
+            !ct.includes("text/html") &&
+            (ct.startsWith("image/") || /\.(jpg|jpeg|png|webp|gif)(\?|$)/i.test(imgNorm))
+          ) {
             let buf = Buffer.from(await imgRes.arrayBuffer());
-            // Se a imagem do Mercado Livre for muito vertical (ex.: geladeira 481x1200), usa a versao 2X enquadrada quadrada para o WhatsApp nao cortar topo/base
-            const mlId = imagemUrl.match(/mlstatic\.com\/D_N?Q_NP_(?:2X_)?(\d{5,}-[A-Z]{3}\d+_\d+)/i)?.[1];
+            const mlId = imgNorm.match(/mlstatic\.com\/D_N?Q_NP_(?:2X_)?(\d{5,}-[A-Z]{3}\d+_\d+)/i)?.[1];
             const dims = lerDimensoesJpeg(buf);
             if (mlId && dims && dims.h > dims.w * 1.45) {
               const sqRes = await fetch(`https://http2.mlstatic.com/D_Q_NP_2X_${mlId}-AB.jpg`, {
@@ -862,21 +870,15 @@ const server = http.createServer(async (req, res) => {
                 if (sqBuf.length > 4000) buf = sqBuf;
               }
             }
-            if (buf.length > 0) {
+            if (buf.length > 500) {
               sent = await inst.sock.sendMessage(jid, { image: buf, caption: texto });
             }
           }
-          if (!sent) {
-            sent = await inst.sock.sendMessage(jid, { image: { url: imagemUrl }, caption: texto });
-          }
         } catch {
-          try {
-            sent = await inst.sock.sendMessage(jid, { image: { url: imagemUrl }, caption: texto });
-          } catch {
-            sent = await inst.sock.sendMessage(jid, { text: texto });
-          }
+          /* fallback abaixo */
         }
-      } else {
+      }
+      if (!sent) {
         sent = await inst.sock.sendMessage(jid, { text: texto });
       }
       if (sent?.key?.id) enviadosIds.add(sent.key.id);
