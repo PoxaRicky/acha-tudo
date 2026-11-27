@@ -152,7 +152,7 @@ function desembruharMensagemWa(raw: Record<string, unknown> | null | undefined):
   let m = raw;
   if (!m) return null;
   for (let i = 0; i < 4; i++) {
-    const protoEdit = (
+    const protoEdit: Record<string, unknown> | undefined = (
       (m?.editedMessage as { message?: { protocolMessage?: { editedMessage?: Record<string, unknown> } } } | undefined)
         ?.message?.protocolMessage?.editedMessage
     );
