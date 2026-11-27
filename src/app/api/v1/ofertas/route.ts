@@ -63,17 +63,19 @@ export async function POST(req: Request) {
   const imagem = (body.imagem_url || "").trim() || parseada.imagem_url;
   const statusInicial = body.disparar ? "aprovada" : "nova";
 
+  const agoraIso = new Date().toISOString();
   const criadoEm =
     body.criado_em && !Number.isNaN(Date.parse(body.criado_em))
       ? new Date(body.criado_em).toISOString()
-      : new Date().toISOString();
+      : agoraIso;
+  const aprovadaEm = statusInicial === "aprovada" ? agoraIso : "";
 
   db.prepare(`
     INSERT INTO ofertas (
       id, marca_id, fonte_id, titulo, loja, preco, preco_antigo, desconto_pct,
       cupom, url_original, url_afiliado, imagem_url, hash_dedup, status,
-      cliques, exemplo, texto_original, origem_label, criado_em, enviada_em
-    ) VALUES (?, ?, 'api_v1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, NULL)
+      cliques, exemplo, texto_original, origem_label, criado_em, captada_em, aprovada_em, enviada_em
+    ) VALUES (?, ?, 'api_v1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, NULL)
   `).run(
     id,
     marca.id,
@@ -90,7 +92,9 @@ export async function POST(req: Request) {
     statusInicial,
     body.texto.trim(),
     origemLabel,
-    criadoEm
+    criadoEm,
+    agoraIso,
+    aprovadaEm
   );
 
   if (parseada.cupom) registrarCupomAutomatico(parseada.cupom, parseada.loja, parseada.titulo);

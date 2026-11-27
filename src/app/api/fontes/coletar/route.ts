@@ -42,8 +42,26 @@ async function _POST(req: Request) {
       : db.prepare("SELECT * FROM fontes WHERE tipo = 'rss' AND ativa = 1").all()
   ) as unknown as Fonte[];
 
+  // Dispara tambem re-sincronizacao do historico recente dos grupos espelhados no WhatsApp
+  const waUrl = (process.env.WHATSAPP_URL || "http://127.0.0.1:4320").replace(/\/+$/, "");
+  let espelhoNovas = 0;
+  try {
+    const rEsp = await fetch(`${waUrl}/espelho/sincronizar`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
+      signal: AbortSignal.timeout(6000),
+    });
+    if (rEsp.ok) {
+      const dEsp = (await rEsp.json().catch(() => ({}))) as { processadas?: number };
+      espelhoNovas = dEsp.processadas || 0;
+    }
+  } catch {
+    /* servico WA offline ou ocupado */
+  }
+
   if (fontes.length === 0) {
-    return NextResponse.json({ resultados: [], novas: 0, duplicadas: 0 });
+    return NextResponse.json({ resultados: [], novas: espelhoNovas, duplicadas: 0 });
   }
 
   coletandoAgora = true;

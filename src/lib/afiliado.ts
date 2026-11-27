@@ -118,11 +118,15 @@ export function obterImagemCacheadaUrl(urlStr: string): string {
 }
 
 export async function desencurtarUrl(urlInicial: string): Promise<string> {
-  const limpa = desembrulharParametroDestino(urlInicial.trim());
+  const comProto = /^https?:\/\//i.test(urlInicial.trim())
+    ? urlInicial.trim()
+    : `https://${urlInicial.trim()}`;
+  const limpa = desembrulharParametroDestino(comProto);
   if (!/^https?:\/\//i.test(limpa)) return limpa;
 
   const ehEncurtador = (u: string) =>
-    DOMINIOS_ENCURTADORES.some((d) => u.toLowerCase().includes(d));
+    DOMINIOS_ENCURTADORES.some((d) => u.toLowerCase().includes(d)) ||
+    (detectarLoja(u) === "outra" && !/promobit\.com\.br/i.test(u));
 
   if (!ehEncurtador(limpa)) return limpa;
 

@@ -56,6 +56,16 @@ interface OfertaEsteira {
   origem_label?: string;
   status: "nova" | "aprovada" | "enviada" | "descartada";
   cliques: number;
+  criado_em?: string;
+  captada_em?: string;
+  aprovada_em?: string;
+}
+
+function fmtHora(iso?: string) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
 }
 
 type ColunaId = "nova" | "aprovada" | "enviada";
@@ -1126,6 +1136,13 @@ export default function FilaPage() {
                               </span>
                             )}
                           </div>
+                          {o.criado_em && (
+                            <p className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-tinta-3">
+                              <span>Chegou {fmtHora(o.criado_em)}</span>
+                              <span>· Captada {fmtHora(o.captada_em || o.criado_em)}</span>
+                              {o.aprovada_em && <span>· Aprovada {fmtHora(o.aprovada_em)}</span>}
+                            </p>
+                          )}
                         </div>
                       </div>
 

@@ -21,7 +21,15 @@ async function _PATCH(
   }
 
   if (body.status) {
-    db.prepare("UPDATE ofertas SET status = ? WHERE id = ?").run(body.status, id);
+    if (body.status === "aprovada") {
+      db.prepare("UPDATE ofertas SET status = ?, aprovada_em = ? WHERE id = ?").run(
+        body.status,
+        new Date().toISOString(),
+        id
+      );
+    } else {
+      db.prepare("UPDATE ofertas SET status = ? WHERE id = ?").run(body.status, id);
+    }
   }
   if (typeof body.titulo === "string") {
     db.prepare("UPDATE ofertas SET titulo = ? WHERE id = ?").run(body.titulo, id);

@@ -148,25 +148,40 @@ function guardarNoHistorico(item: MsgCache) {
   historicoGrupos.set(item.jid, lista);
 }
 
-function extrairTextoMsg(msg: { message?: Record<string, unknown> | null }): string {
-  let m = msg.message as Record<string, unknown> | null | undefined;
-  if (!m) return "";
-  // Desembrulha mensagens temporarias (ephemeral), viewOnce ou com legenda
-  for (let i = 0; i < 3; i++) {
+function desembruharMensagemWa(raw: Record<string, unknown> | null | undefined): Record<string, unknown> | null {
+  let m = raw;
+  if (!m) return null;
+  for (let i = 0; i < 4; i++) {
+    const protoEdit = (
+      (m?.editedMessage as { message?: { protocolMessage?: { editedMessage?: Record<string, unknown> } } } | undefined)
+        ?.message?.protocolMessage?.editedMessage
+    );
     const inner: Record<string, unknown> | undefined =
+      protoEdit ||
       (m?.ephemeralMessage as { message?: Record<string, unknown> } | undefined)?.message ||
       (m?.viewOnceMessage as { message?: Record<string, unknown> } | undefined)?.message ||
       (m?.viewOnceMessageV2 as { message?: Record<string, unknown> } | undefined)?.message ||
-      (m?.documentWithCaptionMessage as { message?: Record<string, unknown> } | undefined)?.message;
+      (m?.documentWithCaptionMessage as { message?: Record<string, unknown> } | undefined)?.message ||
+      (m?.deviceSentMessage as { message?: Record<string, unknown> } | undefined)?.message ||
+      (m?.templateMessage as { hydratedTemplate?: Record<string, unknown> } | undefined)?.hydratedTemplate;
     if (!inner) break;
     m = inner;
   }
+  return m || null;
+}
+
+function extrairTextoMsg(msg: { message?: Record<string, unknown> | null }): string {
+  const m = desembruharMensagemWa(msg.message);
+  if (!m) return "";
   const typed = m as {
     conversation?: string;
-    extendedTextMessage?: { text?: string };
+    extendedTextMessage?: { text?: string; matchedText?: string; canonicalUrl?: string };
     imageMessage?: { caption?: string };
     videoMessage?: { caption?: string };
     documentMessage?: { caption?: string };
+    hydratedContentText?: string;
+    buttonsMessage?: { contentText?: string };
+    interactiveMessage?: { body?: { text?: string } };
   };
   return (
     typed?.conversation ||
@@ -174,19 +189,34 @@ function extrairTextoMsg(msg: { message?: Record<string, unknown> | null }): str
     typed?.imageMessage?.caption ||
     typed?.videoMessage?.caption ||
     typed?.documentMessage?.caption ||
+    typed?.hydratedContentText ||
+    typed?.buttonsMessage?.contentText ||
+    typed?.interactiveMessage?.body?.text ||
+    typed?.extendedTextMessage?.matchedText ||
+    typed?.extendedTextMessage?.canonicalUrl ||
     ""
   ).trim();
 }
 
 function extrairTimestampMs(raw: unknown): number {
   if (typeof raw === "number" && raw > 0) return raw > 1e12 ? raw : raw * 1000;
+  if (typeof raw === "string" && /^\d+$/.test(raw.trim())) {
+    const n = Number(raw.trim());
+    if (n > 0) return n > 1e12 ? n : n * 1000;
+  }
   if (typeof raw === "bigint") {
     const n = Number(raw);
     return n > 1e12 ? n : n * 1000;
   }
-  if (raw && typeof raw === "object" && "low" in (raw as Record<string, unknown>)) {
-    const n = Number((raw as { low: number }).low);
-    return n > 0 ? n * 1000 : Date.now();
+  if (raw && typeof raw === "object") {
+    const obj = raw as { toNumber?: () => number; low?: number };
+    if (typeof obj.toNumber === "function") {
+      const n = obj.toNumber();
+      if (n > 0) return n > 1e12 ? n : n * 1000;
+    }
+    if (typeof obj.low === "number" && obj.low > 0) {
+      return obj.low > 1e12 ? obj.low : obj.low * 1000;
+    }
   }
   return Date.now();
 }
@@ -286,12 +316,23 @@ function listarEspelhosUsuario(usuarioId: string): {
   return { grupos, detalhes };
 }
 
-async function processarMensagemGrupoEspelhado(item: MsgCache, registro: EspelhoRegistro) {
-  // Garante que so pega ofertas enviadas a partir do clique de espelhamento (tolerancia 5s de relogio)
-  if (item.timestampMs < registro.selecionado_em_ms - 5_000) return;
+function obterRegistrosEspelhoParaJid(uidInstancia: string, jid: string): EspelhoRegistro[] {
+  const jidLimpo = jid.trim();
+  const achados: EspelhoRegistro[] = [];
+  for (const reg of espelhosMap.values()) {
+    if (reg.jid !== jidLimpo) continue;
+    if (!uidInstancia || reg.usuario_id === uidInstancia) {
+      achados.push(reg);
+    }
+  }
+  return achados;
+}
+
+async function processarMensagemGrupoEspelhado(item: MsgCache, registro: EspelhoRegistro): Promise<boolean> {
+  if (item.timestampMs < registro.selecionado_em_ms - 2 * 3600_000) return false;
 
   const chaveProc = `${registro.usuario_id}::${item.id}`;
-  if (processadosIds.has(chaveProc)) return;
+  if (processadosIds.has(chaveProc)) return false;
   processadosIds.add(chaveProc);
 
   const nomeGrupo = nomesGrupos.get(item.jid) || item.jid;
@@ -319,13 +360,14 @@ async function processarMensagemGrupoEspelhado(item: MsgCache, registro: Espelho
   }
 
   const temLink =
-    /(?:https?:\/\/|\b(?:meli\.la|amzn\.to|a\.co|link\.amazon|amzlinks\.in|shope\.ee|s\.shopee\.com\.br|mercadolivre\.com(?:\.br)?\/sec|(?:www\.|produto\.)?mercadolivre\.com\.br|(?:www\.)?amazon\.com\.br|(?:www\.)?shopee\.com\.br|s\.click\.aliexpress\.com|(?:www\.)?magazineluiza\.com\.br|(?:www\.)?kabum\.com\.br)\/)/i.test(
+    /(?:https?:\/\/\S+|\b[a-z0-9-]+\.(?:com|com\.br|la|to|ee|vc|me|ly|in|net|org|app|shop|store|link|click)\/\S+)/i.test(
       texto
     );
   const temPistaCupom =
     /(?:cupom|cupons|c[oó]digo|desconto|off\b|meli|shopee|amazon|aliexpress)/i.test(texto) ||
     /\b[A-Z]{3,}[0-9]{1,}[A-Z0-9]*\b/.test(texto);
 
+  let criou = false;
   if (temLink) {
     try {
       const r = await fetch(`${APP_URL}/api/v1/ofertas`, {
@@ -340,7 +382,13 @@ async function processarMensagemGrupoEspelhado(item: MsgCache, registro: Espelho
         }),
       });
       console.log(`[espelho] Oferta capturada de "${nomeGrupo}" -> HTTP ${r.status}`);
+      if (r.status >= 500) {
+        processadosIds.delete(chaveProc);
+      } else if (r.status === 201) {
+        criou = true;
+      }
     } catch (e) {
+      processadosIds.delete(chaveProc);
       console.error(`[espelho] Falha ao enviar oferta de "${nomeGrupo}":`, e);
     }
   }
@@ -355,6 +403,7 @@ async function processarMensagemGrupoEspelhado(item: MsgCache, registro: Espelho
       }),
     }).catch(() => {});
   }
+  return criou;
 }
 
 function normalizarNumero(id?: string | null): string {
@@ -529,10 +578,11 @@ async function conectarInstancia(id = "principal", nome?: string) {
           timestampMs: extrairTimestampMs(msg.messageTimestamp),
         };
         guardarNoHistorico(item);
-        const reg = espelhosMap.get(chaveEspelho(uidInstancia, jid));
-        if (reg) {
+        const regs = obterRegistrosEspelhoParaJid(uidInstancia, jid);
+        if (regs.length > 0) {
           (async () => {
-            if (msg.message && "imageMessage" in (msg.message as Record<string, unknown>)) {
+            const msgUnwrapped = desembruharMensagemWa(msg.message as Record<string, unknown> | null);
+            if (msgUnwrapped && "imageMessage" in msgUnwrapped) {
               try {
                 const mediaBuf = (await downloadMediaMessage(msg as WAMessage, "buffer", {})) as Buffer;
                 if (mediaBuf && mediaBuf.length > 1000 && mediaBuf.length < 2_500_000) {
@@ -542,7 +592,9 @@ async function conectarInstancia(id = "principal", nome?: string) {
                 /* segue com og:image */
               }
             }
-            await processarMensagemGrupoEspelhado(item, reg);
+            for (const r of regs) {
+              await processarMensagemGrupoEspelhado(item, r);
+            }
           })().catch(() => {});
         }
       }
@@ -584,10 +636,11 @@ async function conectarInstancia(id = "principal", nome?: string) {
           timestampMs: extrairTimestampMs(msg.messageTimestamp),
         };
         guardarNoHistorico(item);
-        const reg = espelhosMap.get(chaveEspelho(uidInstancia, jid));
-        if (reg) {
+        const regs = obterRegistrosEspelhoParaJid(uidInstancia, jid);
+        if (regs.length > 0) {
           (async () => {
-            if (msg.message && "imageMessage" in (msg.message as Record<string, unknown>)) {
+            const msgUnwrapped = desembruharMensagemWa(msg.message as Record<string, unknown> | null);
+            if (msgUnwrapped && "imageMessage" in msgUnwrapped) {
               try {
                 const mediaBuf = (await downloadMediaMessage(msg as WAMessage, "buffer", {})) as Buffer;
                 if (mediaBuf && mediaBuf.length > 1000 && mediaBuf.length < 2_500_000) {
@@ -597,7 +650,9 @@ async function conectarInstancia(id = "principal", nome?: string) {
                 /* segue com og:image */
               }
             }
-            await processarMensagemGrupoEspelhado(item, reg);
+            for (const r of regs) {
+              await processarMensagemGrupoEspelhado(item, r);
+            }
           })().catch(() => {});
         }
       }
@@ -801,12 +856,33 @@ const server = http.createServer(async (req, res) => {
         }
       }
       await salvarEspelho();
+      for (const jid of novosJids) {
+        const hist = historicoGrupos.get(jid) || [];
+        const reg = espelhosMap.get(chaveEspelho(uid, jid));
+        if (reg) {
+          for (const item of hist) {
+            await processarMensagemGrupoEspelhado(item, reg);
+          }
+        }
+      }
       const espUser = listarEspelhosUsuario(uid);
       return responder(res, 200, {
         ok: true,
         grupos_espelhados: espUser.grupos,
         espelhos_detalhes: espUser.detalhes,
       });
+    }
+
+    if (req.method === "POST" && rota === "/espelho/sincronizar") {
+      let processadas = 0;
+      for (const reg of espelhosMap.values()) {
+        const hist = historicoGrupos.get(reg.jid) || [];
+        for (const item of hist) {
+          const ok = await processarMensagemGrupoEspelhado(item, reg);
+          if (ok) processadas++;
+        }
+      }
+      return responder(res, 200, { ok: true, processadas });
     }
 
     if (req.method === "POST" && rota === "/enviar") {

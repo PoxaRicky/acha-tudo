@@ -108,6 +108,17 @@ export function getDbV4() {
   } catch {
     /* coluna ja existe */
   }
+  try {
+    db.exec("ALTER TABLE ofertas ADD COLUMN captada_em TEXT NOT NULL DEFAULT ''");
+  } catch {
+    /* coluna ja existe */
+  }
+  try {
+    db.exec("ALTER TABLE ofertas ADD COLUMN aprovada_em TEXT NOT NULL DEFAULT ''");
+  } catch {
+    /* coluna ja existe */
+  }
+  db.exec("UPDATE ofertas SET captada_em = criado_em WHERE captada_em = '' AND criado_em != ''");
   db.exec("UPDATE ofertas SET origem_label = 'Exemplo' WHERE exemplo = 1 AND origem_label = ''");
   seedV4(db);
   inicializadosV4.add(db);

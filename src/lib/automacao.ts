@@ -147,7 +147,13 @@ export async function executarCicloAutomacao(forcar = false) {
 
   // Limpa ofertas aprovadas que passaram de 10 minutos na fila sem disparo
   const limite10Min = new Date(Date.now() - 10 * 60_000).toISOString();
-  db.prepare("UPDATE ofertas SET status = 'descartada' WHERE status = 'aprovada' AND criado_em <= ?").run(limite10Min);
+  try {
+    db.prepare(
+      "UPDATE ofertas SET status = 'descartada' WHERE status = 'aprovada' AND COALESCE(NULLIF(aprovada_em, ''), criado_em) <= ?"
+    ).run(limite10Min);
+  } catch {
+    db.prepare("UPDATE ofertas SET status = 'descartada' WHERE status = 'aprovada' AND criado_em <= ?").run(limite10Min);
+  }
 
   let ofertasColetadas = 0;
   let monitoresChecados = 0;
@@ -219,7 +225,10 @@ export async function executarCicloAutomacao(forcar = false) {
         if (!temTag) continue;
       }
       if (cfg.disparar_aprovadas || cfg.auto_aprovar_desconto_min > 0) {
-        db.prepare("UPDATE ofertas SET status = 'aprovada' WHERE id = ?").run(n.id);
+        db.prepare("UPDATE ofertas SET status = 'aprovada', aprovada_em = ? WHERE id = ?").run(
+          new Date().toISOString(),
+          n.id
+        );
         autoAprovadas++;
       }
     }

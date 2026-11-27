@@ -35,6 +35,15 @@ interface Oferta {
   exemplo: number;
   origem_label?: string;
   criado_em?: string;
+  captada_em?: string;
+  aprovada_em?: string;
+}
+
+function fmtHoraOferta(iso?: string) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
 }
 
 interface PreviewParse {
@@ -482,6 +491,15 @@ export default function OfertasPage() {
                   <h3 className="line-clamp-2 min-h-[44px] text-[15px] font-semibold leading-snug text-tinta">
                     {o.titulo}
                   </h3>
+                  {o.criado_em && (
+                    <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-tinta-3">
+                      <span>Chegou: <strong className="font-semibold text-tinta-2">{fmtHoraOferta(o.criado_em)}</strong></span>
+                      <span>· Captada: <strong className="font-semibold text-tinta-2">{fmtHoraOferta(o.captada_em || o.criado_em)}</strong></span>
+                      {o.aprovada_em && (
+                        <span>· Aprovada: <strong className="font-semibold text-ok">{fmtHoraOferta(o.aprovada_em)}</strong></span>
+                      )}
+                    </p>
+                  )}
 
                   <div className="mt-3 flex items-baseline justify-between gap-2">
                     <div>
