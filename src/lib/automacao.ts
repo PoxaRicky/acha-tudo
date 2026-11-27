@@ -6,7 +6,7 @@ import { dispararOferta, enviarAlertaSistema } from "./disparador";
 import { passaFiltroQualidade } from "./parser";
 import { extrairMetadadosUrl } from "./scraper-og";
 import { converterLinkAfiliado, detectarLoja, extrairHashDedup } from "./afiliado";
-import { finalizarLinkAfiliado } from "./shopee-api";
+import { finalizarLinkAfiliado, credenciaisShopee } from "./shopee-api";
 
 export interface ResultadoMonitor {
   monitor_id: string;
@@ -184,9 +184,10 @@ export async function executarCicloAutomacao(forcar = false) {
 
   if (cfg.disparar_aprovadas || cfg.auto_aprovar_desconto_min > 0 || cfg.desconto_min_qualidade > 0 || cfg.palavras_proibidas || cfg.exigir_imagem) {
     const marcaRef = db.prepare("SELECT * FROM marcas LIMIT 1").get() as unknown as Marca | undefined;
+    const shopeeApiAtiva = Boolean(credenciaisShopee());
     const descMin = Math.max(cfg.auto_aprovar_desconto_min, cfg.desconto_min_qualidade);
     const novas = db
-      .prepare("SELECT id, titulo, loja, url_afiliado, desconto_pct, imagem_url FROM ofertas WHERE status = 'nova' AND COALESCE(desconto_pct, 0) >= ? ORDER BY criado_em ASC LIMIT 20")
+      .prepare("SELECT id, titulo, loja, url_afiliado, desconto_pct, imagem_url FROM ofertas WHERE status = 'nova' AND COALESCE(desconto_pct, 0) >= ? ORDER BY criado_em ASC LIMIT 100")
       .all(descMin) as unknown as Array<{
         id: string;
         titulo: string;
@@ -197,6 +198,7 @@ export async function executarCicloAutomacao(forcar = false) {
       }>;
     let autoAprovadas = 0;
     for (const n of novas) {
+      if (autoAprovadas >= 5) break;
       const qual = passaFiltroQualidade(n, cfg);
       if (!qual.ok) {
         db.prepare("UPDATE ofertas SET status = 'descartada' WHERE id = ?").run(n.id);
@@ -207,7 +209,7 @@ export async function executarCicloAutomacao(forcar = false) {
         const temTag =
           (n.loja === "amazon" && /amazon\./.test(u) && Boolean(marcaRef?.amazon_tag?.trim())) ||
           (n.loja === "mercadolivre" && /mercadoli(vre|bre)\.com/.test(u) && Boolean(marcaRef?.mercadolivre_tag?.trim())) ||
-          (n.loja === "shopee" && /(shopee\.com\.br|s\.shopee\.com\.br)/.test(u) && Boolean(marcaRef?.shopee_id?.trim())) ||
+          (n.loja === "shopee" && /(shopee\.com\.br|s\.shopee\.com\.br)/.test(u) && (Boolean(marcaRef?.shopee_id?.trim()) || shopeeApiAtiva)) ||
           (n.loja === "aliexpress" && /(aliexpress\.com|s\.click\.aliexpress\.com)/.test(u) && Boolean(marcaRef?.aliexpress_id?.trim())) ||
           (n.loja === "awin" && /(awin1\.com|magazineluiza\.com\.br|magalu\.com|kabum\.com\.br|nike\.com\.br|netshoes\.com\.br)/.test(u) && Boolean(marcaRef?.awin_id?.trim()));
         if (!temTag) continue;

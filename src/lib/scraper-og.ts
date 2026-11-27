@@ -49,6 +49,11 @@ export function otimizarImagemProduto(rawUrl: string): string {
     return httpLimpa.replace(/_tn(?=\.(?:jpg|jpeg|png|webp)|$)/i, "");
   }
 
+  // Magalu (mlcdn): sobe resolucao de 470x352 ou menor para 800x560
+  if (/mlcdn\.com\.br\/\d+x\d+\//i.test(httpLimpa)) {
+    return httpLimpa.replace(/mlcdn\.com\.br\/\d+x\d+\//i, "mlcdn.com.br/800x560/");
+  }
+
   return httpLimpa;
 }
 

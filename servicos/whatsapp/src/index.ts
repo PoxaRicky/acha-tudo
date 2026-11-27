@@ -828,7 +828,8 @@ const server = http.createServer(async (req, res) => {
         : `${destinoRaw.replace(/\D/g, "")}@s.whatsapp.net`;
 
       const dataImgRaw = imagemBase64 || (imagemUrl.startsWith("data:image/") ? imagemUrl : "");
-      const imgNorm = imagemUrl.startsWith("//") ? `https:${imagemUrl}` : imagemUrl;
+      const imgLimpa = imagemUrl.replace(/\{sanitized_title\}/gi, "").trim();
+      const imgNorm = imgLimpa.startsWith("//") ? `https:${imgLimpa}` : imgLimpa;
       let sent;
       if (dataImgRaw) {
         try {
@@ -841,41 +842,54 @@ const server = http.createServer(async (req, res) => {
           /* fallback abaixo */
         }
       } else if (imgNorm && /^https?:\/\//i.test(imgNorm)) {
-        try {
-          const imgRes = await fetch(imgNorm, {
-            redirect: "follow",
-            headers: {
-              "User-Agent":
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-              Accept: "image/avif,image/webp,image/apng,image/jpeg,image/png,image/*,*/*;q=0.8",
-            },
-            signal: AbortSignal.timeout(10000),
-          });
-          const ct = (imgRes.headers.get("content-type") || "").toLowerCase();
-          if (
-            imgRes.ok &&
-            !ct.includes("text/html") &&
-            (ct.startsWith("image/") || /\.(jpg|jpeg|png|webp|gif)(\?|$)/i.test(imgNorm))
-          ) {
-            let buf = Buffer.from(await imgRes.arrayBuffer());
-            const mlId = imgNorm.match(/mlstatic\.com\/D_N?Q_NP_(?:2X_)?(\d{5,}-[A-Z]{3}\d+_\d+)/i)?.[1];
-            const dims = lerDimensoesJpeg(buf);
-            if (mlId && dims && dims.h > dims.w * 1.45) {
-              const sqRes = await fetch(`https://http2.mlstatic.com/D_Q_NP_2X_${mlId}-AB.jpg`, {
-                headers: { "User-Agent": "Mozilla/5.0 Chrome/131.0.0.0" },
-                signal: AbortSignal.timeout(6000),
-              }).catch(() => null);
-              if (sqRes?.ok) {
-                const sqBuf = Buffer.from(await sqRes.arrayBuffer());
-                if (sqBuf.length > 4000) buf = sqBuf;
+        const candidatos: string[] = [];
+        const mlId = imgNorm.match(/mlstatic\.com\/D_N?Q_NP_(?:2X_)?(\d{5,}-[A-Z]{3}\d+_\d+)/i)?.[1];
+        if (mlId) {
+          candidatos.push(
+            `https://http2.mlstatic.com/D_NQ_NP_2X_${mlId}-F.jpg`,
+            `https://http2.mlstatic.com/D_NQ_NP_2X_${mlId}-O.jpg`,
+            `https://http2.mlstatic.com/D_NQ_NP_${mlId}-O.jpg`
+          );
+        }
+        candidatos.push(imgNorm);
+
+        for (const candUrl of candidatos) {
+          try {
+            const imgRes = await fetch(candUrl, {
+              redirect: "follow",
+              headers: {
+                "User-Agent":
+                  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+                Accept: "image/avif,image/webp,image/apng,image/jpeg,image/png,image/*,*/*;q=0.8",
+              },
+              signal: AbortSignal.timeout(9000),
+            });
+            const ct = (imgRes.headers.get("content-type") || "").toLowerCase();
+            if (
+              imgRes.ok &&
+              !ct.includes("text/html") &&
+              (ct.startsWith("image/") || /\.(jpg|jpeg|png|webp|gif)(\?|$)/i.test(candUrl))
+            ) {
+              let buf = Buffer.from(await imgRes.arrayBuffer());
+              const dims = lerDimensoesJpeg(buf);
+              if (mlId && dims && dims.h > dims.w * 1.45) {
+                const sqRes = await fetch(`https://http2.mlstatic.com/D_Q_NP_2X_${mlId}-AB.jpg`, {
+                  headers: { "User-Agent": "Mozilla/5.0 Chrome/131.0.0.0" },
+                  signal: AbortSignal.timeout(5000),
+                }).catch(() => null);
+                if (sqRes?.ok) {
+                  const sqBuf = Buffer.from(await sqRes.arrayBuffer());
+                  if (sqBuf.length > 4000) buf = sqBuf;
+                }
+              }
+              if (buf.length > 500) {
+                sent = await inst.sock.sendMessage(jid, { image: buf, caption: texto });
+                break;
               }
             }
-            if (buf.length > 500) {
-              sent = await inst.sock.sendMessage(jid, { image: buf, caption: texto });
-            }
+          } catch {
+            /* tenta proximo candidato */
           }
-        } catch {
-          /* fallback abaixo */
         }
       }
       if (!sent) {
