@@ -1,14 +1,43 @@
 import { comContextoUsuario } from "@/lib/auth";
 import { NextResponse } from "next/server";
-import { expirarOfertasAntigas, getDb, gerarId, type Marca, type Oferta } from "@/lib/db";
+import { expirarOfertasAntigas, gerarId, type Marca, type Oferta } from "@/lib/db";
+import { getDbV4 } from "@/lib/db-v4";
 import { parsearTextoOferta } from "@/lib/parser";
 import { jaExisteRecente } from "@/lib/coletor";
 import { registrarCupomAutomatico } from "@/lib/scraper-og";
 import { registrarPrecoHistorico } from "@/lib/db-v3";
+import { credenciaisShopee } from "@/lib/shopee-api";
+
+function ehOfertaAfiliada(
+  o: { loja?: string; url_afiliado?: string },
+  marca: Marca | undefined,
+  shopeeApi: boolean
+): boolean {
+  const url = (o.url_afiliado || "").toLowerCase();
+  const l = (o.loja || "").toLowerCase();
+  if (!url) return false;
+  if (/\/w\/wholesale-|amazon\.com\.br\/s\?k=/i.test(url)) {
+    return l === "amazon" && Boolean(marca?.amazon_tag?.trim()) && url.includes("tag=");
+  }
+  if (l === "amazon") return /amazon\./.test(url) && Boolean(marca?.amazon_tag?.trim());
+  if (l === "mercadolivre") return /mercadoli(vre|bre)\.com/.test(url) && Boolean(marca?.mercadolivre_tag?.trim());
+  if (l === "shopee")
+    return /(shopee\.com\.br|s\.shopee\.com\.br)/.test(url) && (Boolean(marca?.shopee_id?.trim()) || shopeeApi);
+  if (l === "aliexpress")
+    return /(aliexpress\.com|s\.click\.aliexpress\.com)/.test(url) && Boolean(marca?.aliexpress_id?.trim());
+  if (l === "awin")
+    return (
+      /(awin1\.com|magazineluiza\.com\.br|magalu\.com|kabum\.com\.br|nike\.com\.br|netshoes\.com\.br)/.test(url) &&
+      Boolean(marca?.awin_id?.trim())
+    );
+  return false;
+}
 
 async function _GET(req: Request) {
   expirarOfertasAntigas();
-  const db = getDb();
+  const db = getDbV4();
+  const marca = db.prepare("SELECT * FROM marcas ORDER BY criado_em ASC LIMIT 1").get() as Marca | undefined;
+  const shopeeApi = Boolean(credenciaisShopee());
   const { searchParams } = new URL(req.url);
   const status = searchParams.get("status");
   const loja = searchParams.get("loja");
@@ -36,8 +65,24 @@ async function _GET(req: Request) {
     params.push(term, term);
   }
 
-  sql += " ORDER BY criado_em DESC LIMIT 1000";
-  const ofertas = db.prepare(sql).all(...params) as unknown as Oferta[];
+  sql += " ORDER BY COALESCE(NULLIF(captada_em, ''), criado_em) DESC, criado_em DESC LIMIT 1000";
+  const brutas = db.prepare(sql).all(...params) as unknown as Array<
+    Oferta & { captada_em?: string; aprovada_em?: string }
+  >;
+
+  // Prioridade global: 1o ofertas afiliadas, 2o mais novas (captada_em / criado_em DESC)
+  const ofertas = brutas
+    .map((o) => ({
+      ...o,
+      afiliada: ehOfertaAfiliada(o, marca, shopeeApi),
+    }))
+    .sort((a, b) => {
+      const afDiff = Number(b.afiliada) - Number(a.afiliada);
+      if (afDiff !== 0) return afDiff;
+      const tA = Date.parse(a.captada_em || a.criado_em || "") || 0;
+      const tB = Date.parse(b.captada_em || b.criado_em || "") || 0;
+      return tB - tA;
+    });
 
   // Contagem real por status (mesma regra do menu lateral), sem exemplos
   const linhas = db
@@ -55,7 +100,7 @@ async function _GET(req: Request) {
 }
 
 async function _POST(req: Request) {
-  const db = getDb();
+  const db = getDbV4();
   const body = (await req.json()) as {
     texto?: string;
     marca_id?: string;
@@ -93,13 +138,14 @@ async function _POST(req: Request) {
   const id = gerarId("ofr");
   const agora = new Date().toISOString();
   const statusInicial = body.aprovar ? "aprovada" : "nova";
+  const aprovadaEm = statusInicial === "aprovada" ? agora : "";
 
   db.prepare(`
     INSERT INTO ofertas (
       id, marca_id, fonte_id, titulo, loja, preco, preco_antigo, desconto_pct,
       cupom, url_original, url_afiliado, imagem_url, hash_dedup, status,
-      cliques, exemplo, texto_original, criado_em, enviada_em
-    ) VALUES (?, ?, 'fnt_manual', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, NULL)
+      cliques, exemplo, texto_original, criado_em, captada_em, aprovada_em, enviada_em
+    ) VALUES (?, ?, 'fnt_manual', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, NULL)
   `).run(
     id,
     marca.id,
@@ -115,7 +161,9 @@ async function _POST(req: Request) {
     parseada.hash_dedup,
     statusInicial,
     body.texto.trim(),
-    agora
+    agora,
+    agora,
+    aprovadaEm
   );
 
   if (parseada.cupom) registrarCupomAutomatico(parseada.cupom, parseada.loja, parseada.titulo);
@@ -125,7 +173,7 @@ async function _POST(req: Request) {
 }
 
 async function _DELETE(req: Request) {
-  const db = getDb();
+  const db = getDbV4();
   const { searchParams } = new URL(req.url);
   if (searchParams.get("exemplos") === "1") {
     db.prepare("DELETE FROM ofertas WHERE exemplo = 1").run();

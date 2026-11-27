@@ -195,9 +195,41 @@ export async function executarCicloAutomacao(forcar = false) {
   if (cfg.disparar_aprovadas || cfg.auto_aprovar_desconto_min > 0 || cfg.desconto_min_qualidade > 0 || cfg.palavras_proibidas || cfg.exigir_imagem) {
     const marcaRef = db.prepare("SELECT * FROM marcas LIMIT 1").get() as unknown as Marca | undefined;
     const shopeeApiAtiva = Boolean(credenciaisShopee());
+    const temAfiliadoOferta = (o: { loja: string; url_afiliado: string }) => {
+      const u = (o.url_afiliado || "").toLowerCase();
+      if (!u || /\/w\/wholesale-|amazon\.com\.br\/s\?k=/i.test(u)) {
+        if (o.loja === "amazon" && marcaRef?.amazon_tag?.trim() && u.includes("tag=")) return true;
+        return false;
+      }
+      return (
+        (o.loja === "amazon" && /amazon\./.test(u) && Boolean(marcaRef?.amazon_tag?.trim())) ||
+        (o.loja === "mercadolivre" && /mercadoli(vre|bre)\.com/.test(u) && Boolean(marcaRef?.mercadolivre_tag?.trim())) ||
+        (o.loja === "shopee" && /(shopee\.com\.br|s\.shopee\.com\.br)/.test(u) && (Boolean(marcaRef?.shopee_id?.trim()) || shopeeApiAtiva)) ||
+        (o.loja === "aliexpress" && /(aliexpress\.com|s\.click\.aliexpress\.com)/.test(u) && Boolean(marcaRef?.aliexpress_id?.trim())) ||
+        (o.loja === "awin" && /(awin1\.com|magazineluiza\.com\.br|magalu\.com|kabum\.com\.br|nike\.com\.br|netshoes\.com\.br)/.test(u) && Boolean(marcaRef?.awin_id?.trim()))
+      );
+    };
+
+    // Descarta automaticamente captadas sem afiliacao apos 15 min quando "so afiliado" estiver ativo, evitando entupir a fila
+    if (cfg.auto_aprovar_so_afiliado) {
+      const limiteSemTag = new Date(Date.now() - 15 * 60_000).toISOString();
+      const antigasNova = db
+        .prepare(
+          "SELECT id, loja, url_afiliado FROM ofertas WHERE status = 'nova' AND COALESCE(NULLIF(captada_em, ''), criado_em) <= ? LIMIT 300"
+        )
+        .all(limiteSemTag) as unknown as Array<{ id: string; loja: string; url_afiliado: string }>;
+      for (const ant of antigasNova) {
+        if (!temAfiliadoOferta(ant)) {
+          db.prepare("UPDATE ofertas SET status = 'descartada' WHERE id = ?").run(ant.id);
+        }
+      }
+    }
+
     const descMin = Math.max(cfg.auto_aprovar_desconto_min, cfg.desconto_min_qualidade);
-    const novas = db
-      .prepare("SELECT id, titulo, loja, url_afiliado, desconto_pct, imagem_url FROM ofertas WHERE status = 'nova' AND COALESCE(desconto_pct, 0) >= ? ORDER BY criado_em ASC LIMIT 100")
+    const novasBrutas = db
+      .prepare(
+        "SELECT id, titulo, loja, url_afiliado, desconto_pct, imagem_url, criado_em, captada_em FROM ofertas WHERE status = 'nova' AND COALESCE(desconto_pct, 0) >= ? ORDER BY COALESCE(NULLIF(captada_em, ''), criado_em) DESC LIMIT 200"
+      )
       .all(descMin) as unknown as Array<{
         id: string;
         titulo: string;
@@ -205,7 +237,18 @@ export async function executarCicloAutomacao(forcar = false) {
         url_afiliado: string;
         desconto_pct: number;
         imagem_url: string;
+        criado_em: string;
+        captada_em?: string;
       }>;
+    // Prioridade maxima: 1o ofertas afiliadas, 2o mais novas primeiro
+    const novas = [...novasBrutas].sort((a, b) => {
+      const afA = Number(temAfiliadoOferta(a));
+      const afB = Number(temAfiliadoOferta(b));
+      if (afB !== afA) return afB - afA;
+      const tA = Date.parse(a.captada_em || a.criado_em || "") || 0;
+      const tB = Date.parse(b.captada_em || b.criado_em || "") || 0;
+      return tB - tA;
+    });
     let autoAprovadas = 0;
     for (const n of novas) {
       if (autoAprovadas >= 5) break;
@@ -214,15 +257,8 @@ export async function executarCicloAutomacao(forcar = false) {
         db.prepare("UPDATE ofertas SET status = 'descartada' WHERE id = ?").run(n.id);
         continue;
       }
-      if (cfg.auto_aprovar_so_afiliado) {
-        const u = (n.url_afiliado || "").toLowerCase();
-        const temTag =
-          (n.loja === "amazon" && /amazon\./.test(u) && Boolean(marcaRef?.amazon_tag?.trim())) ||
-          (n.loja === "mercadolivre" && /mercadoli(vre|bre)\.com/.test(u) && Boolean(marcaRef?.mercadolivre_tag?.trim())) ||
-          (n.loja === "shopee" && /(shopee\.com\.br|s\.shopee\.com\.br)/.test(u) && (Boolean(marcaRef?.shopee_id?.trim()) || shopeeApiAtiva)) ||
-          (n.loja === "aliexpress" && /(aliexpress\.com|s\.click\.aliexpress\.com)/.test(u) && Boolean(marcaRef?.aliexpress_id?.trim())) ||
-          (n.loja === "awin" && /(awin1\.com|magazineluiza\.com\.br|magalu\.com|kabum\.com\.br|nike\.com\.br|netshoes\.com\.br)/.test(u) && Boolean(marcaRef?.awin_id?.trim()));
-        if (!temTag) continue;
+      if (cfg.auto_aprovar_so_afiliado && !temAfiliadoOferta(n)) {
+        continue;
       }
       if (cfg.disparar_aprovadas || cfg.auto_aprovar_desconto_min > 0) {
         db.prepare("UPDATE ofertas SET status = 'aprovada', aprovada_em = ? WHERE id = ?").run(
@@ -236,9 +272,39 @@ export async function executarCicloAutomacao(forcar = false) {
   }
 
   if (cfg.disparar_aprovadas) {
-    const aprovadas = db
-      .prepare("SELECT id FROM ofertas WHERE status = 'aprovada' ORDER BY criado_em ASC LIMIT 3")
-      .all() as unknown as Array<{ id: string }>;
+    const marcaDisp = db.prepare("SELECT * FROM marcas LIMIT 1").get() as unknown as Marca | undefined;
+    const shopeeApiDisp = Boolean(credenciaisShopee());
+    const aprovadasBrutas = db
+      .prepare(
+        "SELECT id, loja, url_afiliado, criado_em, captada_em, aprovada_em FROM ofertas WHERE status = 'aprovada' ORDER BY COALESCE(NULLIF(aprovada_em, ''), NULLIF(captada_em, ''), criado_em) DESC LIMIT 30"
+      )
+      .all() as unknown as Array<{
+        id: string;
+        loja: string;
+        url_afiliado: string;
+        criado_em: string;
+        captada_em?: string;
+        aprovada_em?: string;
+      }>;
+    const aprovadas = [...aprovadasBrutas]
+      .sort((a, b) => {
+        const af = (x: { loja: string; url_afiliado: string }) => {
+          const u = (x.url_afiliado || "").toLowerCase();
+          return Number(
+            (x.loja === "amazon" && /amazon\./.test(u) && Boolean(marcaDisp?.amazon_tag?.trim())) ||
+              (x.loja === "mercadolivre" && /mercadoli(vre|bre)\.com/.test(u) && Boolean(marcaDisp?.mercadolivre_tag?.trim())) ||
+              (x.loja === "shopee" && /(shopee\.com\.br|s\.shopee\.com\.br)/.test(u) && (Boolean(marcaDisp?.shopee_id?.trim()) || shopeeApiDisp)) ||
+              (x.loja === "aliexpress" && /(aliexpress\.com|s\.click\.aliexpress\.com)/.test(u) && Boolean(marcaDisp?.aliexpress_id?.trim())) ||
+              (x.loja === "awin" && /(awin1\.com|magazineluiza\.com\.br|magalu\.com|kabum\.com\.br|nike\.com\.br|netshoes\.com\.br)/.test(u) && Boolean(marcaDisp?.awin_id?.trim()))
+          );
+        };
+        const diffAf = af(b) - af(a);
+        if (diffAf !== 0) return diffAf;
+        const tA = Date.parse(a.aprovada_em || a.captada_em || a.criado_em || "") || 0;
+        const tB = Date.parse(b.aprovada_em || b.captada_em || b.criado_em || "") || 0;
+        return tB - tA;
+      })
+      .slice(0, 3);
     const minMs = Math.max(0, cfg.jitter_min_seg) * 1000;
     const maxMs = Math.max(minMs, cfg.jitter_max_seg * 1000);
     for (let idx = 0; idx < aprovadas.length; idx++) {

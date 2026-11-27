@@ -526,6 +526,10 @@ export default function FilaPage() {
   function statusAfiliadoOferta(o: OfertaEsteira): "ok" | "sem_tag" | "agregador" {
     const url = (o.url_afiliado || "").toLowerCase();
     const l = (o.loja || "").toLowerCase();
+    if (/\/w\/wholesale-|amazon\.com\.br\/s\?k=/i.test(url)) {
+      if (l === "amazon" && afiliados.amazon_tag?.trim() && url.includes("tag=")) return "ok";
+      return "sem_tag";
+    }
     const ehLinkLojaDireto =
       (l === "amazon" && /amazon\./.test(url)) ||
       (l === "mercadolivre" && /mercadoli(vre|bre)\.com/.test(url)) ||
@@ -546,6 +550,23 @@ export default function FilaPage() {
     if (l === "aliexpress") return afiliados.aliexpress_id?.trim() ? "ok" : "sem_tag";
     if (l === "awin") return afiliados.awin_id?.trim() ? "ok" : "sem_tag";
     return "agregador";
+  }
+
+  function ordenarPrioridadeEsteira(lista: OfertaEsteira[], col: ColunaId): OfertaEsteira[] {
+    return [...lista].sort((a, b) => {
+      const afDiff =
+        Number(statusAfiliadoOferta(b) === "ok") - Number(statusAfiliadoOferta(a) === "ok");
+      if (afDiff !== 0) return afDiff;
+      const refA =
+        col === "aprovada"
+          ? a.aprovada_em || a.captada_em || a.criado_em
+          : a.captada_em || a.criado_em;
+      const refB =
+        col === "aprovada"
+          ? b.aprovada_em || b.captada_em || b.criado_em
+          : b.captada_em || b.criado_em;
+      return (Date.parse(refB || "") || 0) - (Date.parse(refA || "") || 0);
+    });
   }
 
   function alternarDestino(jid: string) {
@@ -585,12 +606,15 @@ export default function FilaPage() {
       titulo: "Captadas",
       corBadge: "bg-rebaixo text-tinta",
       vazio: "Arraste aqui ou ative um grupo em Fontes & Espelho.",
-      itens: ofertas.filter(
-        (o) =>
-          o.status === "nova" &&
-          (!soComAfiliado || statusAfiliadoOferta(o) === "ok") &&
-          (filtroLoja === "todas" || o.loja === filtroLoja) &&
-          (!buscaOferta.trim() || o.titulo.toLowerCase().includes(buscaOferta.trim().toLowerCase()))
+      itens: ordenarPrioridadeEsteira(
+        ofertas.filter(
+          (o) =>
+            o.status === "nova" &&
+            (!soComAfiliado || statusAfiliadoOferta(o) === "ok") &&
+            (filtroLoja === "todas" || o.loja === filtroLoja) &&
+            (!buscaOferta.trim() || o.titulo.toLowerCase().includes(buscaOferta.trim().toLowerCase()))
+        ),
+        "nova"
       ),
     },
     {
@@ -599,12 +623,15 @@ export default function FilaPage() {
       titulo: "Na Fila",
       corBadge: "bg-fogo-suave text-fogo",
       vazio: "Arraste uma oferta captada para ca para preparar o disparo.",
-      itens: ofertas.filter(
-        (o) =>
-          o.status === "aprovada" &&
-          (!soComAfiliado || statusAfiliadoOferta(o) === "ok") &&
-          (filtroLoja === "todas" || o.loja === filtroLoja) &&
-          (!buscaOferta.trim() || o.titulo.toLowerCase().includes(buscaOferta.trim().toLowerCase()))
+      itens: ordenarPrioridadeEsteira(
+        ofertas.filter(
+          (o) =>
+            o.status === "aprovada" &&
+            (!soComAfiliado || statusAfiliadoOferta(o) === "ok") &&
+            (filtroLoja === "todas" || o.loja === filtroLoja) &&
+            (!buscaOferta.trim() || o.titulo.toLowerCase().includes(buscaOferta.trim().toLowerCase()))
+        ),
+        "aprovada"
       ),
     },
     {
@@ -613,12 +640,15 @@ export default function FilaPage() {
       titulo: "Disparadas & Vitrine",
       corBadge: "bg-ok-suave text-ok",
       vazio: "Arraste da Fila para ca para disparar e publicar na Vitrine.",
-      itens: ofertas.filter(
-        (o) =>
-          o.status === "enviada" &&
-          (!soComAfiliado || statusAfiliadoOferta(o) === "ok") &&
-          (filtroLoja === "todas" || o.loja === filtroLoja) &&
-          (!buscaOferta.trim() || o.titulo.toLowerCase().includes(buscaOferta.trim().toLowerCase()))
+      itens: ordenarPrioridadeEsteira(
+        ofertas.filter(
+          (o) =>
+            o.status === "enviada" &&
+            (!soComAfiliado || statusAfiliadoOferta(o) === "ok") &&
+            (filtroLoja === "todas" || o.loja === filtroLoja) &&
+            (!buscaOferta.trim() || o.titulo.toLowerCase().includes(buscaOferta.trim().toLowerCase()))
+        ),
+        "enviada"
       ),
     },
   ];
@@ -998,19 +1028,27 @@ export default function FilaPage() {
                     )}
                     <button
                       type="button"
-                      disabled={col.itens.length === 0 || movendoLote !== null}
+                      disabled={
+                        ofertas.filter((o) => o.status === col.id).length === 0 || movendoLote !== null
+                      }
                       onClick={async () => {
-                        if (!window.confirm(`Limpar todas as ${col.itens.length} oferta(s) de "${col.titulo}"?`)) return;
+                        const alvosColuna = ofertas.filter((o) => o.status === col.id);
+                        if (
+                          !window.confirm(
+                            `Limpar todas as ${alvosColuna.length} oferta(s) de "${col.titulo}" (incluindo ocultas sem afiliação)?`
+                          )
+                        )
+                          return;
                         setMovendoLote(`limpar-${col.id}`);
                         try {
-                          for (const item of col.itens) {
+                          for (const item of alvosColuna) {
                             await fetch(`/api/ofertas/${item.id}`, {
                               method: "PATCH",
                               headers: { "Content-Type": "application/json" },
                               body: JSON.stringify({ status: "descartada" }),
                             });
                           }
-                          setAviso(`Fila "${col.titulo}" limpa (${col.itens.length} ofertas).`);
+                          setAviso(`Fila "${col.titulo}" limpa (${alvosColuna.length} ofertas).`);
                           await carregar();
                         } finally {
                           setMovendoLote(null);

@@ -37,6 +37,7 @@ interface Oferta {
   criado_em?: string;
   captada_em?: string;
   aprovada_em?: string;
+  afiliada?: boolean;
 }
 
 function fmtHoraOferta(iso?: string) {
@@ -407,19 +408,28 @@ export default function OfertasPage() {
           games: /(ps5|playstation|xbox|nintendo|switch|rtx|teclado|mouse|headset|gamer|controle|cadeira)/i,
           mercado: /(whey|creatina|caf[eé]|fralda|sab[aã]o|shampoo|mercado|cerveja|chocolate|suplemento)/i,
         };
-        const ofertasVisiveis = ofertas.filter((o) => {
-          if (periodoFiltro !== "todas") {
-            const ehHoje = o.criado_em
-              ? new Date(o.criado_em).toLocaleDateString("pt-BR") === hojeStr
-              : true;
-            if (periodoFiltro === "hoje" && !ehHoje) return false;
-            if (periodoFiltro === "anteriores" && ehHoje) return false;
-          }
-          if (nichoFiltro !== "todos" && RE_NICHO[nichoFiltro]) {
-            if (!RE_NICHO[nichoFiltro].test(o.titulo)) return false;
-          }
-          return true;
-        });
+        const ofertasVisiveis = ofertas
+          .filter((o) => {
+            if (periodoFiltro !== "todas") {
+              const refData = o.captada_em || o.criado_em;
+              const ehHoje = refData
+                ? new Date(refData).toLocaleDateString("pt-BR") === hojeStr
+                : true;
+              if (periodoFiltro === "hoje" && !ehHoje) return false;
+              if (periodoFiltro === "anteriores" && ehHoje) return false;
+            }
+            if (nichoFiltro !== "todos" && RE_NICHO[nichoFiltro]) {
+              if (!RE_NICHO[nichoFiltro].test(o.titulo)) return false;
+            }
+            return true;
+          })
+          .sort((a, b) => {
+            const afDiff = Number(Boolean(b.afiliada)) - Number(Boolean(a.afiliada));
+            if (afDiff !== 0) return afDiff;
+            const tA = Date.parse(a.captada_em || a.criado_em || "") || 0;
+            const tB = Date.parse(b.captada_em || b.captada_em || "") || 0;
+            return tB - tA;
+          });
 
         const POR_PAGINA = 12;
         const totalPaginas = Math.max(1, Math.ceil(ofertasVisiveis.length / POR_PAGINA));
@@ -460,6 +470,15 @@ export default function OfertasPage() {
                   <span className="rounded-full bg-black/75 px-2.5 py-0.5 text-[11px] font-semibold text-white backdrop-blur-sm">
                     {LOJAS[o.loja] || o.loja}
                   </span>
+                  {o.afiliada ? (
+                    <span className="rounded-full bg-ok px-2.5 py-0.5 text-[10.5px] font-bold text-white">
+                      Afiliado ✓
+                    </span>
+                  ) : (
+                    <span className="rounded-full bg-black/55 px-2 py-0.5 text-[10px] font-medium text-white/85 backdrop-blur-sm">
+                      Sem tag
+                    </span>
+                  )}
                   {o.desconto_pct && (
                     <span className="rounded-full bg-fogo px-2.5 py-0.5 font-mono text-[11px] font-bold text-white">
                       -{o.desconto_pct}%

@@ -14,7 +14,8 @@ import {
 import { extrairCupom, extrairPrecos, limparTituloOferta } from "./parser";
 import { extrairMetadadosUrl, otimizarImagemProduto, registrarCupomAutomatico } from "./scraper-og";
 import { registrarPrecoHistorico } from "./db-v3";
-import { finalizarLinkAfiliado } from "./shopee-api";
+import { getDbV4 } from "./db-v4";
+import { finalizarLinkAfiliado, credenciaisShopee } from "./shopee-api";
 
 export interface ResultadoColeta {
   fonte_id: string;
@@ -526,7 +527,15 @@ async function coletarPromobit(fonte: Fonte, marca: Marca): Promise<ResultadoCol
       ...(Array.isArray(pp.sidebarFeaturedOffers) ? pp.sidebarFeaturedOffers : []),
     ];
 
-    // Deduplica por offerId dentro da mesma coleta
+    // Deduplica por offerId e prioriza lojas afiliadas da marca + mais novas primeiro
+    const shopeeApiOk = Boolean(credenciaisShopee());
+    const lojaTemAfiliado = (loja: LojaDetectada) =>
+      (loja === "mercadolivre" && Boolean(marca.mercadolivre_tag?.trim())) ||
+      (loja === "shopee" && (Boolean(marca.shopee_id?.trim()) || shopeeApiOk)) ||
+      (loja === "amazon" && Boolean(marca.amazon_tag?.trim())) ||
+      (loja === "aliexpress" && Boolean(marca.aliexpress_id?.trim())) ||
+      (loja === "awin" && Boolean(marca.awin_id?.trim()));
+
     const vistas = new Set<number>();
     const lista = brutas
       .filter((o) => {
@@ -534,16 +543,26 @@ async function coletarPromobit(fonte: Fonte, marca: Marca): Promise<ResultadoCol
         vistas.add(o.offerId);
         return true;
       })
-      .slice(0, 24);
+      .sort((a, b) => {
+        const lA = mapearLojaPorDominio(a.storeDomain, a.storeName);
+        const lB = mapearLojaPorDominio(b.storeDomain, b.storeName);
+        const afDiff = Number(lojaTemAfiliado(lB)) - Number(lojaTemAfiliado(lA));
+        if (afDiff !== 0) return afDiff;
+        const tA = (a.offerPublished && Date.parse(a.offerPublished)) || 0;
+        const tB = (b.offerPublished && Date.parse(b.offerPublished)) || 0;
+        return tB - tA;
+      })
+      .slice(0, 30);
 
     res.lidas = lista.length;
+    getDbV4();
 
     const insertStmt = db.prepare(`
       INSERT INTO ofertas (
         id, marca_id, fonte_id, titulo, loja, preco, preco_antigo, desconto_pct,
         cupom, url_original, url_afiliado, imagem_url, hash_dedup, status,
-        cliques, exemplo, origem_label, texto_original, criado_em, enviada_em
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'nova', 0, 0, ?, ?, ?, NULL)
+        cliques, exemplo, origem_label, texto_original, criado_em, captada_em, enviada_em
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'nova', 0, 0, ?, ?, ?, ?, NULL)
     `);
 
     for (const o of lista) {
@@ -615,10 +634,11 @@ async function coletarPromobit(fonte: Fonte, marca: Marca): Promise<ResultadoCol
           : !/promobit\.com\.br/i.test(urlOriginal)
           ? lojaDeclarada
           : "outra";
+      const agoraCap = new Date().toISOString();
       const criadoEm =
         o.offerPublished && !Number.isNaN(Date.parse(o.offerPublished))
           ? new Date(o.offerPublished).toISOString()
-          : new Date().toISOString();
+          : agoraCap;
       const origemLabel = o.storeName ? `Promobit · ${o.storeName}` : "Promobit";
 
       insertStmt.run(
@@ -637,7 +657,8 @@ async function coletarPromobit(fonte: Fonte, marca: Marca): Promise<ResultadoCol
         hashDedup,
         origemLabel,
         `${titulo} — ${o.storeName || ""}`.slice(0, 300),
-        criadoEm
+        criadoEm,
+        agoraCap
       );
 
       if (cupom) {
@@ -792,12 +813,13 @@ export async function coletarFonteRss(fonte: Fonte): Promise<ResultadoColeta> {
     const limiteItens = itens.slice(0, 15);
     res.lidas = limiteItens.length;
 
+    getDbV4();
     const insertStmt = db.prepare(`
       INSERT INTO ofertas (
         id, marca_id, fonte_id, titulo, loja, preco, preco_antigo, desconto_pct,
         cupom, url_original, url_afiliado, imagem_url, hash_dedup, status,
-        cliques, exemplo, origem_label, texto_original, criado_em, enviada_em
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'nova', 0, 0, ?, ?, ?, NULL)
+        cliques, exemplo, origem_label, texto_original, criado_em, captada_em, enviada_em
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'nova', 0, 0, ?, ?, ?, ?, NULL)
     `);
 
     for (const bloco of limiteItens) {
@@ -849,11 +871,12 @@ export async function coletarFonteRss(fonte: Fonte): Promise<ResultadoColeta> {
           ? conv.loja
           : fonte.loja_padrao || "outra";
 
+      const agoraRss = new Date().toISOString();
       const pubDate = extrairTagXml(bloco, "pubDate") || extrairTagXml(bloco, "updated");
       const criadoEm =
         pubDate && !Number.isNaN(Date.parse(pubDate))
           ? new Date(pubDate).toISOString()
-          : new Date().toISOString();
+          : agoraRss;
 
       insertStmt.run(
         gerarId("ofr"),
@@ -871,7 +894,8 @@ export async function coletarFonteRss(fonte: Fonte): Promise<ResultadoColeta> {
         hashDedup,
         fonte.nome,
         textoCombinado.slice(0, 500),
-        criadoEm
+        criadoEm,
+        agoraRss
       );
       if (cupom) registrarCupomAutomatico(cupom, lojaFinal, titulo);
       if (preco > 0) registrarPrecoHistorico(hashDedup, preco);

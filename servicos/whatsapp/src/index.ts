@@ -23,7 +23,9 @@ import makeWASocket, {
   fetchLatestBaileysVersion,
   isJidGroup,
   useMultiFileAuthState,
+  type GroupMetadata,
   type WAMessage,
+  type WAMessageKey,
   type WASocket,
 } from "@whiskeysockets/baileys";
 import pino from "pino";
@@ -86,6 +88,18 @@ const enviadosIds = new Set<string>();
 const processadosIds = new Set<string>();
 const nomesGrupos = new Map<string, string>();
 const historicoGrupos = new Map<string, MsgCache[]>();
+const gruposRawMetadata = new Map<string, GroupMetadata>();
+const mensagensBrutasCache = new Map<string, Record<string, unknown>>();
+const ultimasChavesGrupo = new Map<string, { key: WAMessageKey; timestampMs: number }>();
+
+function salvarMensagemBrutaCache(id: string | null | undefined, msg: Record<string, unknown> | null | undefined) {
+  if (!id || !msg) return;
+  mensagensBrutasCache.set(id, msg);
+  if (mensagensBrutasCache.size > 600) {
+    const firstKey = mensagensBrutasCache.keys().next().value;
+    if (firstKey) mensagensBrutasCache.delete(firstKey);
+  }
+}
 
 function dirDaInstancia(id: string): string {
   return id === "principal"
@@ -148,26 +162,109 @@ function guardarNoHistorico(item: MsgCache) {
   historicoGrupos.set(item.jid, lista);
 }
 
+const CAMPOS_WRAPPER_MSG = [
+  "ephemeralMessage",
+  "viewOnceMessage",
+  "viewOnceMessageV2",
+  "viewOnceMessageV2Extension",
+  "documentWithCaptionMessage",
+  "deviceSentMessage",
+  "editedMessage",
+  "associatedChildMessage",
+  "groupMentionedMessage",
+  "limitSharingMessage",
+  "groupStatusMessage",
+  "groupStatusMessageV2",
+  "groupStatusMentionMessage",
+  "botInvokeMessage",
+  "botForwardedMessage",
+  "botTaskMessage",
+  "statusMentionMessage",
+  "questionMessage",
+  "questionReplyMessage",
+] as const;
+
 function desembruharMensagemWa(raw: Record<string, unknown> | null | undefined): Record<string, unknown> | null {
   let m = raw;
   if (!m) return null;
-  for (let i = 0; i < 4; i++) {
-    const protoEdit: Record<string, unknown> | undefined = (
+  for (let i = 0; i < 6; i++) {
+    const protoEdit: Record<string, unknown> | undefined =
       (m?.editedMessage as { message?: { protocolMessage?: { editedMessage?: Record<string, unknown> } } } | undefined)
-        ?.message?.protocolMessage?.editedMessage
-    );
-    const inner: Record<string, unknown> | undefined =
-      protoEdit ||
-      (m?.ephemeralMessage as { message?: Record<string, unknown> } | undefined)?.message ||
-      (m?.viewOnceMessage as { message?: Record<string, unknown> } | undefined)?.message ||
-      (m?.viewOnceMessageV2 as { message?: Record<string, unknown> } | undefined)?.message ||
-      (m?.documentWithCaptionMessage as { message?: Record<string, unknown> } | undefined)?.message ||
-      (m?.deviceSentMessage as { message?: Record<string, unknown> } | undefined)?.message ||
-      (m?.templateMessage as { hydratedTemplate?: Record<string, unknown> } | undefined)?.hydratedTemplate;
+        ?.message?.protocolMessage?.editedMessage ||
+      (m?.protocolMessage as { editedMessage?: Record<string, unknown> } | undefined)?.editedMessage;
+
+    let inner: Record<string, unknown> | undefined = protoEdit;
+    if (!inner) {
+      for (const k of CAMPOS_WRAPPER_MSG) {
+        const candidato = (m?.[k] as { message?: Record<string, unknown> } | undefined)?.message;
+        if (candidato && typeof candidato === "object") {
+          inner = candidato;
+          break;
+        }
+      }
+    }
+    if (!inner) {
+      const tmpl = m?.templateMessage as
+        | {
+            hydratedTemplate?: Record<string, unknown>;
+            hydratedFourRowTemplate?: Record<string, unknown>;
+            fourRowTemplate?: Record<string, unknown>;
+          }
+        | undefined;
+      inner = tmpl?.hydratedTemplate || tmpl?.hydratedFourRowTemplate || tmpl?.fourRowTemplate;
+    }
+    // Fallback generico para qualquer novo FutureProofMessage do WhatsApp ({ <wrapper>: { message: {...} } })
+    if (
+      !inner &&
+      !m.conversation &&
+      !m.extendedTextMessage &&
+      !m.imageMessage &&
+      !m.videoMessage &&
+      !m.documentMessage &&
+      !m.interactiveMessage &&
+      !m.buttonsMessage
+    ) {
+      const entries: Array<[string, unknown]> = Object.entries(m);
+      for (const [k, val] of entries) {
+        if (k === "messageContextInfo" || k === "protocolMessage") continue;
+        const sub: Record<string, unknown> | undefined = (
+          val as { message?: Record<string, unknown> } | undefined
+        )?.message;
+        if (sub && typeof sub === "object") {
+          inner = sub;
+          break;
+        }
+      }
+    }
     if (!inner) break;
     m = inner;
   }
   return m || null;
+}
+
+function extrairUrlsBotoesInterativos(m: Record<string, unknown>): string {
+  const urls: string[] = [];
+  const inter = m.interactiveMessage as
+    | {
+        nativeFlowMessage?: { buttons?: Array<{ buttonParamsJson?: string }> };
+      }
+    | undefined;
+  for (const btn of inter?.nativeFlowMessage?.buttons || []) {
+    if (btn?.buttonParamsJson) {
+      try {
+        const parsed = JSON.parse(btn.buttonParamsJson) as { url?: string; merchant_url?: string };
+        if (parsed.url) urls.push(parsed.url);
+        else if (parsed.merchant_url) urls.push(parsed.merchant_url);
+      } catch {
+        /* ignora json malformado */
+      }
+    }
+  }
+  const hydratedButtons = m.hydratedButtons as Array<{ urlButton?: { url?: string } }> | undefined;
+  for (const hb of hydratedButtons || []) {
+    if (hb?.urlButton?.url) urls.push(hb.urlButton.url);
+  }
+  return urls.join("\n");
 }
 
 function extrairTextoMsg(msg: { message?: Record<string, unknown> | null }): string {
@@ -175,15 +272,20 @@ function extrairTextoMsg(msg: { message?: Record<string, unknown> | null }): str
   if (!m) return "";
   const typed = m as {
     conversation?: string;
-    extendedTextMessage?: { text?: string; matchedText?: string; canonicalUrl?: string };
+    extendedTextMessage?: { text?: string; description?: string; title?: string; matchedText?: string; canonicalUrl?: string };
     imageMessage?: { caption?: string };
     videoMessage?: { caption?: string };
     documentMessage?: { caption?: string };
     hydratedContentText?: string;
-    buttonsMessage?: { contentText?: string };
-    interactiveMessage?: { body?: { text?: string } };
+    hydratedTitleText?: string;
+    buttonsMessage?: { contentText?: string; headerText?: string };
+    interactiveMessage?: {
+      header?: { title?: string; subtitle?: string };
+      body?: { text?: string };
+      footer?: { text?: string };
+    };
   };
-  return (
+  const base = (
     typed?.conversation ||
     typed?.extendedTextMessage?.text ||
     typed?.imageMessage?.caption ||
@@ -191,11 +293,20 @@ function extrairTextoMsg(msg: { message?: Record<string, unknown> | null }): str
     typed?.documentMessage?.caption ||
     typed?.hydratedContentText ||
     typed?.buttonsMessage?.contentText ||
-    typed?.interactiveMessage?.body?.text ||
+    [
+      typed?.interactiveMessage?.header?.title,
+      typed?.interactiveMessage?.body?.text,
+      typed?.interactiveMessage?.footer?.text,
+    ]
+      .filter(Boolean)
+      .join("\n") ||
+    typed?.extendedTextMessage?.description ||
     typed?.extendedTextMessage?.matchedText ||
     typed?.extendedTextMessage?.canonicalUrl ||
     ""
   ).trim();
+  const extraUrls = extrairUrlsBotoesInterativos(m);
+  return extraUrls && !base.includes(extraUrls) ? `${base}\n${extraUrls}`.trim() : base;
 }
 
 function extrairTimestampMs(raw: unknown): number {
@@ -440,6 +551,9 @@ async function atualizarCacheGrupos(inst: InstanciaWa, forcar = false): Promise<
   inst.buscandoGrupos = (async () => {
     try {
       const mapa = await sockAtual.groupFetchAllParticipating();
+      for (const [gid, meta] of Object.entries(mapa)) {
+        if (gid && meta) gruposRawMetadata.set(gid, meta);
+      }
       const meuNum = normalizarNumero(sockAtual.user?.id);
       const meuLid = normalizarNumero((sockAtual.user as { lid?: string } | undefined)?.lid);
 
@@ -516,7 +630,10 @@ async function conectarInstancia(id = "principal", nome?: string) {
       logger,
       browser: Browsers.macOS(`pega-oferta-${inst.id}`),
       markOnlineOnConnect: false,
-      syncFullHistory: false,
+      syncFullHistory: true,
+      shouldSyncHistoryMessage: () => true,
+      cachedGroupMetadata: async (jid) => gruposRawMetadata.get(jid),
+      getMessage: async (key) => (key.id ? (mensagensBrutasCache.get(key.id) as never) : undefined),
     });
     inst.sock = s;
     inst.estado = "reconectando";
@@ -559,60 +676,119 @@ async function conectarInstancia(id = "principal", nome?: string) {
 
     const uidInstancia = extrairUsuarioDaInstancia(inst.id);
 
+    s.ev.on("groups.update", (updates) => {
+      for (const up of updates) {
+        if (!up.id) continue;
+        if (up.subject) nomesGrupos.set(up.id, up.subject);
+        const atual = gruposRawMetadata.get(up.id);
+        if (atual) gruposRawMetadata.set(up.id, { ...atual, ...up } as GroupMetadata);
+      }
+    });
+
+    const tratarMensagemGrupo = (
+      msgKey: WAMessageKey & { remoteJidAlt?: string | null },
+      msgContent: Record<string, unknown> | null | undefined,
+      messageTimestamp: unknown,
+      fullMsg: WAMessage | undefined,
+      origemEv: string
+    ) => {
+      const msgId = msgKey?.id;
+      if (!msgId || enviadosIds.has(msgId)) return;
+      const jidRaw = msgKey?.remoteJid || "";
+      const jidAlt = msgKey?.remoteJidAlt || "";
+      const jid = isJidGroup(jidRaw) ? jidRaw : isJidGroup(jidAlt) ? jidAlt : "";
+      if (!jid) return;
+
+      const tsMs = extrairTimestampMs(messageTimestamp);
+      ultimasChavesGrupo.set(jid, {
+        key: {
+          remoteJid: jid,
+          fromMe: Boolean(msgKey.fromMe),
+          id: msgId,
+          ...(msgKey.participant ? { participant: msgKey.participant } : {}),
+        },
+        timestampMs: tsMs,
+      });
+
+      if (msgContent) salvarMensagemBrutaCache(msgId, msgContent);
+      const regs = obterRegistrosEspelhoParaJid(uidInstancia, jid);
+      const texto = extrairTextoMsg({ message: msgContent });
+
+      if (!texto) {
+        if (regs.length > 0) {
+          const chavesMsg = msgContent ? Object.keys(msgContent).join(",") : "CIPHERTEXT/null";
+          console.log(
+            `[espelho-rx] msg sem texto em "${nomesGrupos.get(jid) || jid}" (${origemEv}) id=${msgId} keys=${chavesMsg}`
+          );
+          // Quando chega CIPHERTEXT em grupo espelhado, pede reenvio imediato ao celular principal (PDO)
+          if (!msgContent && typeof s.requestPlaceholderResend === "function" && origemEv.startsWith("upsert")) {
+            s.requestPlaceholderResend({
+              remoteJid: jid,
+              fromMe: Boolean(msgKey.fromMe),
+              id: msgId,
+              ...(msgKey.participant ? { participant: msgKey.participant } : {}),
+            }).catch(() => {});
+          }
+        }
+        return;
+      }
+
+      const item: MsgCache = {
+        id: msgId,
+        jid,
+        texto,
+        timestampMs: tsMs,
+      };
+      guardarNoHistorico(item);
+
+      if (regs.length > 0) {
+        (async () => {
+          const msgUnwrapped = desembruharMensagemWa(msgContent);
+          if (msgUnwrapped && "imageMessage" in msgUnwrapped && fullMsg) {
+            try {
+              const msgParaDownload = {
+                ...fullMsg,
+                message: msgUnwrapped as WAMessage["message"],
+              } as WAMessage;
+              const mediaBuf = (await downloadMediaMessage(msgParaDownload, "buffer", {})) as Buffer;
+              if (mediaBuf && mediaBuf.length > 1000 && mediaBuf.length < 2_500_000) {
+                item.imagemDataUrl = `data:image/jpeg;base64,${mediaBuf.toString("base64")}`;
+              }
+            } catch {
+              /* segue com og:image */
+            }
+          }
+          for (const r of regs) {
+            await processarMensagemGrupoEspelhado(item, r);
+          }
+        })().catch(() => {});
+      }
+    };
+
     s.ev.on("messaging-history.set", async ({ messages }) => {
       for (const msg of messages || []) {
-        const msgId = msg.key?.id;
-        const jidAlt = (msg.key as { remoteJidAlt?: string } | undefined)?.remoteJidAlt || "";
-        const jid = isJidGroup(msg.key?.remoteJid || "")
-          ? msg.key!.remoteJid!
-          : isJidGroup(jidAlt)
-          ? jidAlt
-          : "";
-        if (!msgId || !jid || enviadosIds.has(msgId)) continue;
-        const texto = extrairTextoMsg(msg as { message?: Record<string, unknown> | null });
-        if (!texto) continue;
-        const item: MsgCache = {
-          id: msgId,
-          jid,
-          texto,
-          timestampMs: extrairTimestampMs(msg.messageTimestamp),
-        };
-        guardarNoHistorico(item);
-        const regs = obterRegistrosEspelhoParaJid(uidInstancia, jid);
-        if (regs.length > 0) {
-          (async () => {
-            const msgUnwrapped = desembruharMensagemWa(msg.message as Record<string, unknown> | null);
-            if (msgUnwrapped && "imageMessage" in msgUnwrapped) {
-              try {
-                const mediaBuf = (await downloadMediaMessage(msg as WAMessage, "buffer", {})) as Buffer;
-                if (mediaBuf && mediaBuf.length > 1000 && mediaBuf.length < 2_500_000) {
-                  item.imagemDataUrl = `data:image/jpeg;base64,${mediaBuf.toString("base64")}`;
-                }
-              } catch {
-                /* segue com og:image */
-              }
-            }
-            for (const r of regs) {
-              await processarMensagemGrupoEspelhado(item, r);
-            }
-          })().catch(() => {});
-        }
+        tratarMensagemGrupo(
+          (msg.key || {}) as WAMessageKey & { remoteJidAlt?: string | null },
+          msg.message as Record<string, unknown> | null | undefined,
+          msg.messageTimestamp,
+          msg as WAMessage,
+          "history"
+        );
       }
     });
 
     s.ev.on("messages.upsert", async ({ messages, type }) => {
       for (const msg of messages) {
-        const msgId = msg.key.id;
+        const msgId = msg.key?.id;
         if (!msgId || enviadosIds.has(msgId)) continue;
         const jidAlt = (msg.key as { remoteJidAlt?: string }).remoteJidAlt || "";
-        const jidRaw = msg.key.remoteJid || "";
+        const jidRaw = msg.key?.remoteJid || "";
         const jid = isJidGroup(jidRaw) ? jidRaw : isJidGroup(jidAlt) ? jidAlt : jidRaw;
-        const texto = extrairTextoMsg(msg as { message?: Record<string, unknown> | null });
-        if (!texto) continue;
 
         if (!isJidGroup(jid)) {
           if (type !== "notify" || msg.key.fromMe) continue;
-          if (/(?:quero|procurando|me\s*avisa|avisa\s*quando|alerta\s*de|buscando)/i.test(texto)) {
+          const textoPriv = extrairTextoMsg(msg as { message?: Record<string, unknown> | null });
+          if (textoPriv && /(?:quero|procurando|me\s*avisa|avisa\s*quando|alerta\s*de|buscando)/i.test(textoPriv)) {
             const telefone = normalizarNumero(jid);
             if (telefone) {
               fetch(`${APP_URL}/api/crm/auto`, {
@@ -621,7 +797,7 @@ async function conectarInstancia(id = "principal", nome?: string) {
                 body: JSON.stringify({
                   telefone,
                   nome: msg.pushName || "",
-                  texto,
+                  texto: textoPriv,
                 }),
               }).catch(() => {});
             }
@@ -629,32 +805,26 @@ async function conectarInstancia(id = "principal", nome?: string) {
           continue;
         }
 
-        const item: MsgCache = {
-          id: msgId,
-          jid,
-          texto,
-          timestampMs: extrairTimestampMs(msg.messageTimestamp),
-        };
-        guardarNoHistorico(item);
-        const regs = obterRegistrosEspelhoParaJid(uidInstancia, jid);
-        if (regs.length > 0) {
-          (async () => {
-            const msgUnwrapped = desembruharMensagemWa(msg.message as Record<string, unknown> | null);
-            if (msgUnwrapped && "imageMessage" in msgUnwrapped) {
-              try {
-                const mediaBuf = (await downloadMediaMessage(msg as WAMessage, "buffer", {})) as Buffer;
-                if (mediaBuf && mediaBuf.length > 1000 && mediaBuf.length < 2_500_000) {
-                  item.imagemDataUrl = `data:image/jpeg;base64,${mediaBuf.toString("base64")}`;
-                }
-              } catch {
-                /* segue com og:image */
-              }
-            }
-            for (const r of regs) {
-              await processarMensagemGrupoEspelhado(item, r);
-            }
-          })().catch(() => {});
-        }
+        tratarMensagemGrupo(
+          msg.key as WAMessageKey & { remoteJidAlt?: string | null },
+          msg.message as Record<string, unknown> | null | undefined,
+          msg.messageTimestamp,
+          msg as WAMessage,
+          `upsert:${type}`
+        );
+      }
+    });
+
+    s.ev.on("messages.update", async (updates) => {
+      for (const u of updates) {
+        if (!u.key?.id || !u.update?.message) continue;
+        tratarMensagemGrupo(
+          u.key as WAMessageKey & { remoteJidAlt?: string | null },
+          u.update.message as Record<string, unknown>,
+          u.update.messageTimestamp,
+          { key: u.key, message: u.update.message } as WAMessage,
+          "update"
+        );
       }
     });
   } finally {
@@ -874,6 +1044,28 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === "POST" && rota === "/espelho/sincronizar") {
+      const instConectadas = Array.from(instancias.values()).filter(
+        (i) => i.sock && i.estado === "conectado"
+      );
+      let pediuHistorico = false;
+      for (const reg of espelhosMap.values()) {
+        const ancora = ultimasChavesGrupo.get(reg.jid);
+        if (ancora) {
+          for (const inst of instConectadas) {
+            if (typeof inst.sock?.fetchMessageHistory === "function") {
+              await inst.sock
+                .fetchMessageHistory(30, ancora.key, ancora.timestampMs)
+                .then(() => {
+                  pediuHistorico = true;
+                })
+                .catch(() => {});
+            }
+          }
+        }
+      }
+      if (pediuHistorico) {
+        await new Promise((r) => setTimeout(r, 2500));
+      }
       let processadas = 0;
       for (const reg of espelhosMap.values()) {
         const hist = historicoGrupos.get(reg.jid) || [];
