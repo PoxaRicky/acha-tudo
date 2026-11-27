@@ -620,11 +620,17 @@ async function coletarPromobit(fonte: Fonte, marca: Marca): Promise<ResultadoCol
           urlOriginal = resolvidaPorBusca;
         }
       }
-      const imagem = o.offerPhoto
+      let imagem = o.offerPhoto
         ? o.offerPhoto.startsWith("http")
           ? o.offerPhoto
           : `https://i.promobit.com.br${o.offerPhoto}`
         : "";
+      if (!/promobit\.com\.br/i.test(urlOriginal) && /^https?:\/\//i.test(urlOriginal)) {
+        const metaLoja = await extrairMetadadosUrl(urlOriginal).catch(() => null);
+        if (metaLoja?.imagemUrl) {
+          imagem = metaLoja.imagemUrl;
+        }
+      }
       const cupom = (o.offerCoupon || "").trim().toUpperCase();
       const conv = await finalizarLinkAfiliado(converterLinkAfiliado(urlOriginal, marca), urlOriginal);
       // Se o link foi resolvido para a loja real, usa a loja detectada; se ficou no Promobit, marca como 'outra'

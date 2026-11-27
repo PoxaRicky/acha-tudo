@@ -40,7 +40,10 @@ async function _POST(
       .get(oferta.marca_id) as Marca | undefined;
 
     const urlParaFoto = oferta.url_original || oferta.url_afiliado || "";
-    if (!oferta.imagem_url && /^https?:\/\//i.test(urlParaFoto)) {
+    const imagemBaixaRes =
+      !oferta.imagem_url ||
+      /i\.promobit\.com\.br|\/thumbs?\/|_\d{2,3}x\d{2,3}\b|-I\.jpg|-V\.jpg|-S\.jpg/i.test(oferta.imagem_url);
+    if (imagemBaixaRes && /^https?:\/\//i.test(urlParaFoto) && !/promobit\.com\.br/i.test(urlParaFoto)) {
       try {
         const meta = await extrairMetadadosUrl(urlParaFoto);
         if (meta.imagemUrl) {
@@ -48,7 +51,7 @@ async function _POST(
           db.prepare("UPDATE ofertas SET imagem_url = ? WHERE id = ?").run(meta.imagemUrl, oferta.id);
         }
       } catch {
-        /* segue sem foto */
+        /* segue com foto atual */
       }
     }
 

@@ -30,6 +30,7 @@ import makeWASocket, {
 } from "@whiskeysockets/baileys";
 import pino from "pino";
 import QRCode from "qrcode";
+import sharp from "sharp";
 
 const HOST = process.env.WHATSAPP_HOST || "127.0.0.1";
 const PORT = Number(process.env.WHATSAPP_PORT) || 4320;
@@ -861,18 +862,111 @@ async function lerJson(req: http.IncomingMessage): Promise<Record<string, unknow
   return raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
 }
 
-function lerDimensoesJpeg(buf: Buffer): { w: number; h: number } | null {
-  if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) return null;
-  let i = 2;
-  while (i + 9 < buf.length && buf[i] === 0xff) {
-    const marker = buf[i + 1]!;
-    const len = buf.readUInt16BE(i + 2);
-    if (marker === 0xc0 || marker === 0xc2) {
-      return { h: buf.readUInt16BE(i + 5), w: buf.readUInt16BE(i + 7) };
+const LARGURA_HD_WA = 1080;
+const ALTURA_HD_WA = 960;
+
+async function normalizarImagemParaWhatsApp(rawBuf: Buffer): Promise<{
+  buffer: Buffer;
+  width: number;
+  height: number;
+  jpegThumbnail: string;
+} | null> {
+  try {
+    const meta = await sharp(rawBuf, { failOn: "none" }).metadata();
+    if (!meta.width || !meta.height || meta.width < 40 || meta.height < 40) {
+      return null;
     }
-    i += 2 + len;
+
+    const ratio = meta.width / meta.height;
+    const jaEhHdCheia =
+      !meta.hasAlpha &&
+      meta.width >= 960 &&
+      meta.height >= 720 &&
+      ratio >= 0.88 &&
+      ratio <= 1.45;
+
+    let hdBuf: Buffer;
+    if (jaEhHdCheia) {
+      const redim = sharp(rawBuf, { failOn: "none" })
+        .rotate()
+        .flatten({ background: "#ffffff" })
+        .resize({
+          width: LARGURA_HD_WA,
+          withoutEnlargement: false,
+          kernel: sharp.kernel.lanczos3,
+        })
+        .jpeg({ quality: 90, mozjpeg: true });
+      hdBuf = await redim.toBuffer();
+      const outMeta = await sharp(hdBuf).metadata();
+      const thumb = await sharp(hdBuf)
+        .resize(72, Math.max(48, Math.round(72 / ((outMeta.width || LARGURA_HD_WA) / (outMeta.height || ALTURA_HD_WA)))), {
+          fit: "cover",
+        })
+        .jpeg({ quality: 65 })
+        .toBuffer();
+      return {
+        buffer: hdBuf,
+        width: outMeta.width || LARGURA_HD_WA,
+        height: outMeta.height || ALTURA_HD_WA,
+        jpegThumbnail: thumb.toString("base64"),
+      };
+    }
+
+    // Qualquer miniatura pequena (ex: 300x300 Promobit), PNG transparente, WebP ou tira vertical/horizontal
+    // vai para um studio card 1080x960 branco nitido -> 100% da largura do balao no iPhone, Android e Web!
+    let base = await sharp(rawBuf, { failOn: "none" })
+      .rotate()
+      .flatten({ background: "#ffffff" })
+      .toBuffer();
+
+    try {
+      const trimmed = await sharp(base).trim({ threshold: 10 }).toBuffer();
+      const tMeta = await sharp(trimmed).metadata();
+      if (tMeta.width && tMeta.height && tMeta.width >= 32 && tMeta.height >= 32) {
+        base = trimmed;
+      }
+    } catch {
+      /* imagem uniforme ou sem borda para cortar */
+    }
+
+    const precisaNitidez = meta.width < 650 || meta.height < 650;
+    let pipeline = sharp(base).resize(LARGURA_HD_WA - 96, ALTURA_HD_WA - 96, {
+      fit: "inside",
+      withoutEnlargement: false,
+      kernel: sharp.kernel.lanczos3,
+    });
+    if (precisaNitidez) {
+      pipeline = pipeline.sharpen({ sigma: 0.9 });
+    }
+    const miolo = await pipeline.toBuffer();
+
+    hdBuf = await sharp({
+      create: {
+        width: LARGURA_HD_WA,
+        height: ALTURA_HD_WA,
+        channels: 3,
+        background: { r: 255, g: 255, b: 255 },
+      },
+    })
+      .composite([{ input: miolo, gravity: "center" }])
+      .jpeg({ quality: 90, mozjpeg: true })
+      .toBuffer();
+
+    const thumbBuf = await sharp(hdBuf)
+      .resize(72, 64, { fit: "cover" })
+      .jpeg({ quality: 65 })
+      .toBuffer();
+
+    return {
+      buffer: hdBuf,
+      width: LARGURA_HD_WA,
+      height: ALTURA_HD_WA,
+      jpegThumbnail: thumbBuf.toString("base64"),
+    };
+  } catch (err) {
+    console.error("[whatsapp/img] falha ao normalizar imagem HD:", err);
+    return null;
   }
-  return null;
 }
 
 function responder(res: http.ServerResponse, status: number, dados: unknown) {
@@ -1103,8 +1197,18 @@ const server = http.createServer(async (req, res) => {
         try {
           const limpo = dataImgRaw.replace(/^data:image\/[\w+-]+;base64,/, "");
           const buf = Buffer.from(limpo, "base64");
-          if (buf.length > 100) {
-            sent = await inst.sock.sendMessage(jid, { image: buf, caption: texto });
+          if (buf.length > 200) {
+            const norm = await normalizarImagemParaWhatsApp(buf);
+            if (norm) {
+              sent = await inst.sock.sendMessage(jid, {
+                image: norm.buffer,
+                caption: texto,
+                mimetype: "image/jpeg",
+                width: norm.width,
+                height: norm.height,
+                jpegThumbnail: norm.jpegThumbnail,
+              });
+            }
           }
         } catch {
           /* fallback abaixo */
@@ -1116,7 +1220,8 @@ const server = http.createServer(async (req, res) => {
           candidatos.push(
             `https://http2.mlstatic.com/D_NQ_NP_2X_${mlId}-F.jpg`,
             `https://http2.mlstatic.com/D_NQ_NP_2X_${mlId}-O.jpg`,
-            `https://http2.mlstatic.com/D_NQ_NP_${mlId}-O.jpg`
+            `https://http2.mlstatic.com/D_NQ_NP_${mlId}-O.jpg`,
+            `https://http2.mlstatic.com/D_Q_NP_2X_${mlId}-AB.jpg`
           );
         }
         candidatos.push(imgNorm);
@@ -1128,7 +1233,7 @@ const server = http.createServer(async (req, res) => {
               headers: {
                 "User-Agent":
                   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-                Accept: "image/avif,image/webp,image/apng,image/jpeg,image/png,image/*,*/*;q=0.8",
+                Accept: "image/jpeg,image/png,image/webp,image/*,*/*;q=0.8",
               },
               signal: AbortSignal.timeout(9000),
             });
@@ -1138,21 +1243,20 @@ const server = http.createServer(async (req, res) => {
               !ct.includes("text/html") &&
               (ct.startsWith("image/") || /\.(jpg|jpeg|png|webp|gif)(\?|$)/i.test(candUrl))
             ) {
-              let buf = Buffer.from(await imgRes.arrayBuffer());
-              const dims = lerDimensoesJpeg(buf);
-              if (mlId && dims && dims.h > dims.w * 1.45) {
-                const sqRes = await fetch(`https://http2.mlstatic.com/D_Q_NP_2X_${mlId}-AB.jpg`, {
-                  headers: { "User-Agent": "Mozilla/5.0 Chrome/131.0.0.0" },
-                  signal: AbortSignal.timeout(5000),
-                }).catch(() => null);
-                if (sqRes?.ok) {
-                  const sqBuf = Buffer.from(await sqRes.arrayBuffer());
-                  if (sqBuf.length > 4000) buf = sqBuf;
+              const rawBuf = Buffer.from(await imgRes.arrayBuffer());
+              if (rawBuf.length > 500) {
+                const norm = await normalizarImagemParaWhatsApp(rawBuf);
+                if (norm) {
+                  sent = await inst.sock.sendMessage(jid, {
+                    image: norm.buffer,
+                    caption: texto,
+                    mimetype: "image/jpeg",
+                    width: norm.width,
+                    height: norm.height,
+                    jpegThumbnail: norm.jpegThumbnail,
+                  });
+                  break;
                 }
-              }
-              if (buf.length > 500) {
-                sent = await inst.sock.sendMessage(jid, { image: buf, caption: texto });
-                break;
               }
             }
           } catch {
