@@ -630,7 +630,7 @@ async function conectarInstancia(id = "principal", nome?: string) {
       auth: state,
       logger,
       browser: Browsers.macOS(`pega-oferta-${inst.id}`),
-      markOnlineOnConnect: false,
+      markOnlineOnConnect: true,
       syncFullHistory: true,
       shouldSyncHistoryMessage: () => true,
       cachedGroupMetadata: async (jid) => gruposRawMetadata.get(jid),
@@ -1288,3 +1288,16 @@ server.listen(PORT, HOST, () => {
     }
   }
 });
+
+// Auto-sync a cada 60s para garantir captura mesmo se o WhatsApp atrasar entrega em tempo real
+setInterval(() => {
+  const conectadas = Array.from(instancias.values()).filter((i) => i.sock && i.estado === "conectado");
+  if (conectadas.length === 0 || espelhosMap.size === 0) return;
+  for (const reg of espelhosMap.values()) {
+    const ancora = ultimasChavesGrupo.get(reg.jid);
+    if (!ancora) continue;
+    for (const inst of conectadas) {
+      inst.sock?.fetchMessageHistory?.(15, ancora.key, ancora.timestampMs).catch(() => {});
+    }
+  }
+}, 60_000);
