@@ -317,8 +317,8 @@ export default function FilaPage() {
       if (destino === "enviada") {
         const payload =
           destinosSelecionados.length > 0
-            ? { destinos: destinosSelecionados, instancia: instanciaAtiva }
-            : {};
+            ? { destinos: destinosSelecionados, instancia: instanciaAtiva, ignorar_travas: true }
+            : { ignorar_travas: true };
         const res = await fetch(`/api/ofertas/${id}/disparar`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -372,8 +372,8 @@ export default function FilaPage() {
         if (destino === "enviada") {
           const payload =
             destinosSelecionados.length > 0
-              ? { destinos: destinosSelecionados, instancia: instanciaAtiva }
-              : {};
+              ? { destinos: destinosSelecionados, instancia: instanciaAtiva, ignorar_travas: true }
+              : { ignorar_travas: true };
           const res = await fetch(`/api/ofertas/${item.id}/disparar`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
