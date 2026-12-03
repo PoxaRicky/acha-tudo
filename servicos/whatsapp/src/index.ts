@@ -631,6 +631,10 @@ async function conectarInstancia(id = "principal", nome?: string) {
       logger,
       browser: Browsers.macOS(`pega-oferta-${inst.id}`),
       markOnlineOnConnect: true,
+      keepAliveIntervalMs: 25_000,
+      connectTimeoutMs: 60_000,
+      defaultQueryTimeoutMs: 60_000,
+      retryRequestDelayMs: 2_000,
       syncFullHistory: true,
       shouldSyncHistoryMessage: () => true,
       cachedGroupMetadata: async (jid) => gruposRawMetadata.get(jid),
@@ -699,6 +703,7 @@ async function conectarInstancia(id = "principal", nome?: string) {
       const jidAlt = msgKey?.remoteJidAlt || "";
       const jid = isJidGroup(jidRaw) ? jidRaw : isJidGroup(jidAlt) ? jidAlt : "";
       if (!jid) return;
+      if (obterRegistrosEspelhoParaJid(uidInstancia, jid).length === 0) return;
 
       const tsMs = extrairTimestampMs(messageTimestamp);
       ultimasChavesGrupo.set(jid, {

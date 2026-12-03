@@ -154,38 +154,28 @@ export async function resolverProdutoNaLojaPorBusca(
         }
       }
     } catch {
-      /* fallback busca */
+      /* sem fallback de busca */
     }
-    return `https://www.amazon.com.br/s?k=${encodeURIComponent(termo)}`;
+    return null;
   }
 
   if (loja === "mercadolivre") {
     const slug = slugificarBusca(termo);
-    return slug ? `https://lista.mercadolivre.com.br/${slug}` : null;
-  }
-
-  if (loja === "shopee") {
-    return `https://shopee.com.br/search?keyword=${encodeURIComponent(termo)}`;
-  }
-
-  if (loja === "aliexpress") {
-    const slug = slugificarBusca(termo);
-    return slug ? `https://pt.aliexpress.com/w/wholesale-${slug}.html` : null;
-  }
-
-  if (loja === "awin") {
-    const dom = storeDomain.toLowerCase();
-    const slug = slugificarBusca(termo);
-    if (dom.includes("kabum")) {
-      return `https://www.kabum.com.br/busca/${encodeURIComponent(slug)}`;
+    if (!slug) return null;
+    try {
+      const r = await fetch(`https://lista.mercadolivre.com.br/${slug}`, {
+        headers: { "User-Agent": "WhatsApp/2.24.12.78 A", Accept: "text/html" },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (r.ok) {
+        const html = await r.text();
+        const m = html.match(/https?:\/\/(?:www\.|produto\.)?mercadolivre\.com\.br\/[^"'\s<>]*(?:\/p\/MLB\d+|MLB-?\d{7,14})[^"'\s<>]*/i);
+        if (m?.[0]) return m[0].split("#")[0]!.split("?")[0]!;
+      }
+    } catch {
+      /* sem fallback de busca */
     }
-    if (dom.includes("nike")) {
-      return `https://www.nike.com.br/busca?termo=${encodeURIComponent(termo)}`;
-    }
-    if (dom.includes("netshoes")) {
-      return `https://www.netshoes.com.br/busca?nsCat=Natural&q=${encodeURIComponent(termo)}`;
-    }
-    return `https://www.magazineluiza.com.br/busca/${encodeURIComponent(slug)}/`;
+    return null;
   }
 
   return null;

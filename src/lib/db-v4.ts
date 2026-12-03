@@ -101,6 +101,15 @@ export function getDbV4() {
     );
     CREATE INDEX IF NOT EXISTS idx_cliques_oferta ON cliques_ofertas(oferta_id);
     CREATE INDEX IF NOT EXISTS idx_cliques_criado ON cliques_ofertas(criado_em);
+
+    CREATE TABLE IF NOT EXISTS grupos_config (
+      jid TEXT PRIMARY KEY,
+      nome TEXT NOT NULL DEFAULT '',
+      nicho TEXT NOT NULL DEFAULT '',
+      palavras_nicho TEXT NOT NULL DEFAULT '',
+      ativo INTEGER NOT NULL DEFAULT 1,
+      criado_em TEXT NOT NULL
+    );
   `);
 
   try {
@@ -209,6 +218,42 @@ export function salvarConfigAutomacao(parcial: Partial<ConfigAutomacao>): Config
     gravarCfg("auto_instancia_wa", String(parcial.instancia_wa || "principal").slice(0, 80));
   }
   return getConfigAutomacao();
+}
+
+export interface GrupoConfig {
+  jid: string;
+  nome: string;
+  nicho: string;
+  palavras_nicho: string;
+  ativo: number;
+  criado_em: string;
+}
+
+const NICHOS_PADRAO: Record<string, RegExp> = {
+  cosmeticos: /(perfume|hidratante|creme|shampoo|condicionador|maquiagem|batom|protetor\s*solar|s[eé]rum|cerave|nivea|loreal|l'or[eé]al|natura|botic[aá]rio|eudora|skincare|beleza|cabelo|esmalte|desodorante|sabonete|lo[cç][aã]o|r[ií]mel|base\s+facial)/i,
+  tech: /(ssd|fone|iphone|samsung|celular|smartphone|notebook|tv|monitor|carregador|alexa|kindle|tablet|smartwatch|jbl|echo|bluetooth|usb|hdmi)/i,
+  casa: /(air\s*fryer|fritadeira|cafeteira|aspirador|panela|ventilador|geladeira|micro|casa|cozinha|cama|torneira|lavadora|lava-lou[cç]as|freezer|liquidificador|batedeira)/i,
+  moda: /(t[eê]nis|nike|adidas|fila|camiseta|jaqueta|mochila|rel[oó]gio|esporte|blusa|cal[cç]a|bermuda|sand[aá]lia|chinelo|bolsa)/i,
+  games: /(ps5|playstation|xbox|nintendo|switch|rtx|teclado|mouse|headset|gamer|controle|cadeira|placa\s+de\s+v[ií]deo|console)/i,
+  mercado: /(whey|creatina|caf[eé]|fralda|cerveja|chocolate|suplemento|leite|azeite|arroz|biscoito|energ[eé]tico)/i,
+};
+
+export function ofertaCombinaComNicho(
+  titulo: string,
+  nicho?: string | null,
+  palavrasNicho?: string | null
+): boolean {
+  const n = (nicho || "").trim().toLowerCase();
+  const extra = (palavrasNicho || "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  if ((!n || n === "geral") && extra.length === 0) return true;
+
+  const t = (titulo || "").toLowerCase();
+  if (extra.length > 0 && extra.some((p) => t.includes(p))) return true;
+  if (n && NICHOS_PADRAO[n] && NICHOS_PADRAO[n]!.test(t)) return true;
+  return false;
 }
 
 export function registrarLogAutomacao(dados: Omit<AutomacaoLog, "id" | "criado_em">) {

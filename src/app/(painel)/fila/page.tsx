@@ -146,6 +146,11 @@ export default function FilaPage() {
   }
   const [buscaOferta, setBuscaOferta] = useState("");
   const [filtroLoja, setFiltroLoja] = useState("todas");
+  const [grupoEsteiraJid, setGrupoEsteiraJid] = useState<string>("todos");
+  const [gruposConfig, setGruposConfig] = useState<
+    Record<string, { jid: string; nome: string; nicho: string; palavras_nicho: string }>
+  >({});
+  const [salvandoNicho, setSalvandoNicho] = useState(false);
   const [reprocessando, setReprocessando] = useState(false);
   const idsEmLimpezaRef = useRef<Set<string>>(new Set());
 
@@ -154,13 +159,22 @@ export default function FilaPage() {
   const [colunaHover, setColunaHover] = useState<ColunaId | null>(null);
 
   const carregar = useCallback(async () => {
-    const [resFila, resAuto, resOfertas, resWa, resMarcas] = await Promise.all([
+    const [resFila, resAuto, resOfertas, resWa, resMarcas, resGrpCfg] = await Promise.all([
       fetch("/api/fila"),
       fetch("/api/automacao"),
       fetch("/api/ofertas"),
       fetch("/api/whatsapp/baileys").catch(() => null),
       fetch("/api/marcas").catch(() => null),
+      fetch("/api/grupos/config").catch(() => null),
     ]);
+    if (resGrpCfg && resGrpCfg.ok) {
+      const gc = (await resGrpCfg.json()) as {
+        grupos?: Array<{ jid: string; nome: string; nicho: string; palavras_nicho: string }>;
+      };
+      const mapa: Record<string, { jid: string; nome: string; nicho: string; palavras_nicho: string }> = {};
+      for (const g of gc.grupos || []) mapa[g.jid] = g;
+      setGruposConfig(mapa);
+    }
     const dataFila = (await resFila.json()) as { envios_hoje: number; config: ConfigOperacao };
     const dataAuto = (await resAuto.json()) as {
       config: ConfigAutomacao;
@@ -591,6 +605,44 @@ export default function FilaPage() {
     : atalhosGrupos.length > 0
     ? atalhosGrupos
     : gruposWa.slice(0, 5);
+
+  async function salvarNichoGrupo(jid: string, nome: string, nicho: string, palavras_nicho: string) {
+    setSalvandoNicho(true);
+    try {
+      const res = await fetch("/api/grupos/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jid, nome, nicho, palavras_nicho }),
+      });
+      if (res.ok) {
+        setGruposConfig((prev) => ({
+          ...prev,
+          [jid]: { jid, nome, nicho, palavras_nicho },
+        }));
+        setAviso(`Nicho do grupo "${nome}" salvo!`);
+      }
+    } finally {
+      setSalvandoNicho(false);
+    }
+  }
+
+  function ofertaPassaNichoGrupo(titulo: string): boolean {
+    if (grupoEsteiraJid === "todos") return true;
+    const cfg = gruposConfig[grupoEsteiraJid];
+    if (!cfg || ((!cfg.nicho || cfg.nicho === "geral") && !cfg.palavras_nicho?.trim())) return true;
+    const t = titulo.toLowerCase();
+    const extra = (cfg.palavras_nicho || "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+    if (extra.some((p) => t.includes(p))) return true;
+    const MAPA_NICHOS: Record<string, RegExp> = {
+      cosmeticos: /(perfume|hidratante|creme|shampoo|condicionador|maquiagem|batom|protetor\s*solar|s[eé]rum|cerave|nivea|loreal|l'or[eé]al|natura|botic[aá]rio|eudora|skincare|beleza|cabelo|esmalte|desodorante|sabonete|lo[cç][aã]o|r[ií]mel)/i,
+      tech: /(ssd|fone|iphone|samsung|celular|smartphone|notebook|tv|monitor|carregador|alexa|kindle|tablet|smartwatch|jbl|echo|bluetooth)/i,
+      casa: /(air\s*fryer|fritadeira|cafeteira|aspirador|panela|ventilador|geladeira|micro|casa|cozinha|cama|torneira|lavadora|lava-lou[cç]as|freezer)/i,
+      moda: /(t[eê]nis|nike|adidas|fila|camiseta|jaqueta|mochila|rel[oó]gio|esporte|blusa|cal[cç]a|bermuda|sand[aá]lia)/i,
+      games: /(ps5|playstation|xbox|nintendo|switch|rtx|teclado|mouse|headset|gamer|controle|cadeira|console)/i,
+      mercado: /(whey|creatina|caf[eé]|fralda|cerveja|chocolate|suplemento|leite|azeite)/i,
+    };
+    return Boolean(cfg.nicho && MAPA_NICHOS[cfg.nicho]?.test(t));
+  }
 
   const colunas: Array<{
     id: ColunaId;

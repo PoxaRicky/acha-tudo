@@ -7,7 +7,7 @@ import {
   type Oferta,
 } from "./db";
 import { isMenorPrecoHistorico } from "./db-v3";
-import { getConfigAutomacao } from "./db-v4";
+import { getConfigAutomacao, getDbV4, ofertaCombinaComNicho, type GrupoConfig } from "./db-v4";
 import { formatarMensagemOferta } from "./parser";
 import { extrairMetadadosUrl, otimizarImagemProduto } from "./scraper-og";
 
@@ -379,7 +379,19 @@ export async function dispararOferta(
   let sucessos = 0;
   let ultimoDetalhe = "";
 
+  const dbV4 = getDbV4();
+  const configsGrupos = dbV4
+    .prepare("SELECT * FROM grupos_config WHERE ativo = 1")
+    .all() as unknown as GrupoConfig[];
+  const mapaNichoGrupo = new Map(configsGrupos.map((g) => [g.jid, g]));
+
   for (const cnx of conexoes) {
+    if (cnx.tipo === "whatsapp_baileys" && cnx.destino) {
+      const gCfg = mapaNichoGrupo.get(cnx.destino);
+      if (gCfg && !ofertaCombinaComNicho(oferta.titulo, gCfg.nicho, gCfg.palavras_nicho)) {
+        continue;
+      }
+    }
     const r = await enviarParaConexao(cnx, mensagem, oferta.imagem_url);
     db.prepare(
       "INSERT INTO envios (id, oferta_id, conexao_id, canal, destino, status, detalhe, mensagem, criado_em) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"

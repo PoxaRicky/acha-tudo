@@ -372,12 +372,8 @@ export async function parsearTextoOferta(
       .filter((w) => w.length >= 4 && !/^(novos|cupons|meli|mercado|livre|oferta|baixou|preco)$/.test(w));
     const urlNorm = urlExpandida.toLowerCase();
     const bateComProduto = palavrasTitulo.some((w) => urlNorm.includes(w));
-    if (!bateComProduto) {
-      if (/cupons?\s+no\s+meli|novos\s+cupons/i.test(tituloExtraido)) {
-        urlExpandida = "https://www.mercadolivre.com.br/cupons";
-      } else if (palavrasTitulo.length > 0) {
-        urlExpandida = `https://lista.mercadolivre.com.br/${palavrasTitulo.slice(0, 6).join("-")}`;
-      }
+    if (!bateComProduto && /cupons?\s+no\s+meli|novos\s+cupons/i.test(tituloExtraido)) {
+      urlExpandida = "https://www.mercadolivre.com.br/cupons";
     }
   }
 
