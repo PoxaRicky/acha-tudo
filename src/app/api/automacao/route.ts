@@ -87,8 +87,8 @@ async function _POST(req: Request) {
   }
   cicloEmAndamento = true;
   try {
-    const body = (await req.json().catch(() => ({}))) as { forcar?: boolean };
-    const resultado = await executarCicloAutomacao(body.forcar !== false);
+    const body = (await req.json().catch(() => ({}))) as { forcar?: boolean; pular_coleta?: boolean };
+    const resultado = await executarCicloAutomacao(body.forcar !== false, Boolean(body.pular_coleta));
     const config = getConfigAutomacao();
     return NextResponse.json({
       ok: true,

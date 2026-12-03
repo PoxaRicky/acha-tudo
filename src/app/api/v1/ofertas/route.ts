@@ -53,9 +53,25 @@ export async function POST(req: Request) {
     return NextResponse.json({ erro: "Marca nao encontrada." }, { status: 404 });
   }
 
+  // Fast-path: evita disparar requisicoes externas em parsearTextoOferta se o mesmo texto ja entrou recentemente!
+  const textoTrim = body.texto.trim();
+  const jaTemTextoIgual = db
+    .prepare("SELECT id FROM ofertas WHERE texto_original = ? AND criado_em >= ? LIMIT 1")
+    .get(textoTrim, new Date(Date.now() - 24 * 3600_000).toISOString());
+  if (jaTemTextoIgual) {
+    return NextResponse.json({ duplicada: true }, { status: 409 });
+  }
+
   const parseada = await parsearTextoOferta(body.texto, marca);
-  if (jaExisteRecente(parseada.hash_dedup)) {
+  if (jaExisteRecente(parseada.hash_dedup, parseada.titulo, parseada.url_original)) {
     return NextResponse.json({ duplicada: true, parseada }, { status: 409 });
+  }
+  if (
+    parseada.loja === "shopee" &&
+    (/shopee\.com\.br\/(?:m\/|cupons\b|search\b)/i.test(parseada.url_original) ||
+      /^https?:\/\/s\.shopee\.com\.br\//i.test(parseada.url_original))
+  ) {
+    return NextResponse.json({ ignorada: true, motivo: "Link de cupom/busca generica da Shopee." }, { status: 422 });
   }
 
   const id = gerarId("ofr");

@@ -21,8 +21,12 @@ function ehOfertaAfiliada(
   }
   if (l === "amazon") return /amazon\./.test(url) && Boolean(marca?.amazon_tag?.trim());
   if (l === "mercadolivre") return /mercadoli(vre|bre)\.com/.test(url) && Boolean(marca?.mercadolivre_tag?.trim());
-  if (l === "shopee")
+  if (l === "shopee") {
+    if (/shopee\.com\.br\/(?:m\/|cupons\b|search\b)/i.test(url) || /^https?:\/\/s\.shopee\.com\.br\//i.test(url)) {
+      return false;
+    }
     return /(shopee\.com\.br|s\.shopee\.com\.br)/.test(url) && (Boolean(marca?.shopee_id?.trim()) || shopeeApi);
+  }
   if (l === "aliexpress")
     return /(aliexpress\.com|s\.click\.aliexpress\.com)/.test(url) && Boolean(marca?.aliexpress_id?.trim());
   if (l === "awin")
@@ -67,7 +71,7 @@ async function _GET(req: Request) {
     params.push(term, term);
   }
 
-  sql += " ORDER BY COALESCE(NULLIF(captada_em, ''), criado_em) DESC, criado_em DESC LIMIT 1000";
+  sql += " ORDER BY COALESCE(NULLIF(captada_em, ''), criado_em) DESC, criado_em DESC LIMIT 150";
   const brutas = db.prepare(sql).all(...params) as unknown as Array<
     Oferta & { captada_em?: string; aprovada_em?: string }
   >;

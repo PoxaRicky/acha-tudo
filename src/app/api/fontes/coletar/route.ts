@@ -66,19 +66,22 @@ async function _POST(req: Request) {
 
   coletandoAgora = true;
   try {
-    const settled = await Promise.allSettled(fontes.map((f) => coletarFonteRss(f)));
-    const resultados: ResultadoColeta[] = settled.map((item, i) => {
-      if (item.status === "fulfilled") return item.value;
-      return {
-        fonte_id: fontes[i].id,
-        fonte_nome: fontes[i].nome,
-        lidas: 0,
-        novas: 0,
-        duplicadas: 0,
-        filtradas: 0,
-        erro: item.reason instanceof Error ? item.reason.message : "Erro inesperado na coleta.",
-      };
-    });
+    const resultados: ResultadoColeta[] = [];
+    for (const f of fontes) {
+      try {
+        resultados.push(await coletarFonteRss(f));
+      } catch (err) {
+        resultados.push({
+          fonte_id: f.id,
+          fonte_nome: f.nome,
+          lidas: 0,
+          novas: 0,
+          duplicadas: 0,
+          filtradas: 0,
+          erro: err instanceof Error ? err.message : "Erro inesperado na coleta.",
+        });
+      }
+    }
 
     const novas = resultados.reduce((acc, r) => acc + (r.novas || 0), 0);
     const duplicadas = resultados.reduce((acc, r) => acc + (r.duplicadas || 0), 0);
@@ -97,9 +100,13 @@ async function _POST(req: Request) {
             const uFontes = udb
               .prepare("SELECT * FROM fontes WHERE tipo = 'rss' AND ativa = 1")
               .all() as unknown as Fonte[];
-            const uSettled = await Promise.allSettled(uFontes.map((f) => coletarFonteRss(f)));
-            for (const item of uSettled) {
-              if (item.status === "fulfilled") novasExtras += item.value.novas || 0;
+            for (const f of uFontes) {
+              try {
+                const val = await coletarFonteRss(f);
+                novasExtras += val.novas || 0;
+              } catch {
+                /* proximo */
+              }
             }
           });
         }

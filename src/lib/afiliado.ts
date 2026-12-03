@@ -439,22 +439,28 @@ export function converterLinkAfiliado(
       return { urlAfiliado: u.toString(), loja, convertido: t.completa };
     }
 
-    if (loja === "shopee" && shp) {
-      const mShopee =
-        urlExpandida.match(/-i\.(\d+)\.(\d+)/) ||
-        urlExpandida.match(/\/(?:product|opaanlp)\/(\d+)\/(\d+)/);
-      if (mShopee) {
-        return {
-          urlAfiliado: `https://shopee.com.br/product/${mShopee[1]}/${mShopee[2]}?utm_source=${encodeURIComponent(
-            `an_${shp}`
-          )}&utm_medium=affiliates`,
-          loja,
-          convertido: true,
-        };
+    if (loja === "shopee") {
+      // Bloqueia links de central de cupons ou busca generica da Shopee — nunca converte como oferta afiliada!
+      if (/shopee\.com\.br\/(?:m\/|cupons\b|search\b)/i.test(urlExpandida) || /^https?:\/\/s\.shopee\.com\.br\//i.test(urlExpandida)) {
+        return { urlAfiliado: u.toString(), loja, convertido: false };
       }
-      u.searchParams.set("utm_source", `an_${shp}`);
-      u.searchParams.set("utm_medium", "affiliates");
-      return { urlAfiliado: u.toString(), loja, convertido: true };
+      if (shp) {
+        const mShopee =
+          urlExpandida.match(/-i\.(\d+)\.(\d+)/) ||
+          urlExpandida.match(/\/(?:product|opaanlp)\/(\d+)\/(\d+)/);
+        if (mShopee) {
+          return {
+            urlAfiliado: `https://shopee.com.br/product/${mShopee[1]}/${mShopee[2]}?utm_source=${encodeURIComponent(
+              `an_${shp}`
+            )}&utm_medium=affiliates`,
+            loja,
+            convertido: true,
+          };
+        }
+        u.searchParams.set("utm_source", `an_${shp}`);
+        u.searchParams.set("utm_medium", "affiliates");
+        return { urlAfiliado: u.toString(), loja, convertido: true };
+      }
     }
 
     // AliExpress Portals: a chave da conta (aff_short_key) vai no deep link oficial

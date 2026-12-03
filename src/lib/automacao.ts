@@ -134,7 +134,7 @@ export async function checarMonitor(monitorId: string): Promise<ResultadoMonitor
   };
 }
 
-export async function executarCicloAutomacao(forcar = false) {
+export async function executarCicloAutomacao(forcar = false, pularColetaRss = false) {
   const db = getDbV4();
   const cfg = getConfigAutomacao();
   const op = getConfigOperacao();
@@ -161,7 +161,7 @@ export async function executarCicloAutomacao(forcar = false) {
   let enviosFeitos = 0;
   const notas: string[] = [];
 
-  if (cfg.coletar_rss) {
+  if (cfg.coletar_rss && !pularColetaRss) {
     try {
       const fontes = db
         .prepare("SELECT * FROM fontes WHERE ativa = 1 AND tipo = 'rss'")
@@ -197,6 +197,9 @@ export async function executarCicloAutomacao(forcar = false) {
     const shopeeApiAtiva = Boolean(credenciaisShopee());
     const temAfiliadoOferta = (o: { loja: string; url_afiliado: string }) => {
       const u = (o.url_afiliado || "").toLowerCase();
+      if (o.loja === "shopee" && (/shopee\.com\.br\/(?:m\/|cupons\b|search\b)/i.test(u) || /^https?:\/\/s\.shopee\.com\.br\//i.test(u))) {
+        return false;
+      }
       if (!u || /\/w\/wholesale-|amazon\.com\.br\/s\?k=/i.test(u)) {
         if (o.loja === "amazon" && marcaRef?.amazon_tag?.trim() && u.includes("tag=")) return true;
         return false;

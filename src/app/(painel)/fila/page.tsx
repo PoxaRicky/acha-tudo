@@ -238,10 +238,28 @@ export default function FilaPage() {
   useEffect(() => {
     carregar();
     const id = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
       carregar().catch(() => {});
-    }, 15000);
+    }, 25000);
     return () => window.clearInterval(id);
   }, [carregar]);
+
+  const confirmarLimpezaAgora = useCallback(
+    async (snapArg?: Array<{ id: string; status: OfertaEsteira["status"] }>) => {
+      const snap = snapArg || limpezaPendente?.snapshot;
+      if (!snap || snap.length === 0) return;
+      setLimpezaPendente(null);
+      await fetch("/api/ofertas/limpar", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: snap.map((s) => s.id) }),
+      }).catch(() => {});
+      idsEmLimpezaRef.current = new Set();
+      setAviso(`${snap.length} oferta(s) removida(s) das filas.`);
+      await carregar();
+    },
+    [limpezaPendente, carregar]
+  );
 
   useEffect(() => {
     if (!autoCfg?.ativo || !proximoCicloEm) {
@@ -263,20 +281,7 @@ export default function FilaPage() {
   useEffect(() => {
     if (!limpezaPendente) return;
     if (limpezaPendente.segundos <= 0) {
-      const snap = limpezaPendente.snapshot;
-      setLimpezaPendente(null);
-      (async () => {
-        for (const item of snap) {
-          await fetch(`/api/ofertas/${item.id}`, {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ status: "descartada" }),
-          });
-        }
-        idsEmLimpezaRef.current = new Set();
-        setAviso(`${snap.length} oferta(s) removida(s) das filas.`);
-        await carregar();
-      })();
+      confirmarLimpezaAgora(limpezaPendente.snapshot);
       return;
     }
     const timer = window.setTimeout(() => {
@@ -285,7 +290,7 @@ export default function FilaPage() {
       );
     }, 1000);
     return () => window.clearTimeout(timer);
-  }, [limpezaPendente, carregar]);
+  }, [limpezaPendente, confirmarLimpezaAgora]);
 
   function iniciarLimpezaFilas() {
     const alvos = ofertas.filter(
@@ -546,6 +551,9 @@ export default function FilaPage() {
   function statusAfiliadoOferta(o: OfertaEsteira): "ok" | "sem_tag" | "agregador" {
     const url = (o.url_afiliado || "").toLowerCase();
     const l = (o.loja || "").toLowerCase();
+    if (l === "shopee" && (/shopee\.com\.br\/(?:m\/|cupons\b|search\b)/i.test(url) || /^https?:\/\/s\.shopee\.com\.br\//i.test(url))) {
+      return "sem_tag";
+    }
     if (/\/w\/wholesale-|amazon\.com\.br\/s\?k=/i.test(url)) {
       if (l === "amazon" && afiliados.amazon_tag?.trim() && url.includes("tag=")) return "ok";
       return "sem_tag";
@@ -668,6 +676,7 @@ export default function FilaPage() {
         ofertas.filter(
           (o) =>
             o.status === "nova" &&
+            ofertaPassaNichoGrupo(o.titulo) &&
             (!soComAfiliado || statusAfiliadoOferta(o) === "ok") &&
             (filtroLoja === "todas" || o.loja === filtroLoja) &&
             (!buscaOferta.trim() || o.titulo.toLowerCase().includes(buscaOferta.trim().toLowerCase()))
@@ -685,6 +694,7 @@ export default function FilaPage() {
         ofertas.filter(
           (o) =>
             o.status === "aprovada" &&
+            ofertaPassaNichoGrupo(o.titulo) &&
             (!soComAfiliado || statusAfiliadoOferta(o) === "ok") &&
             (filtroLoja === "todas" || o.loja === filtroLoja) &&
             (!buscaOferta.trim() || o.titulo.toLowerCase().includes(buscaOferta.trim().toLowerCase()))
@@ -702,6 +712,7 @@ export default function FilaPage() {
         ofertas.filter(
           (o) =>
             o.status === "enviada" &&
+            ofertaPassaNichoGrupo(o.titulo) &&
             (!soComAfiliado || statusAfiliadoOferta(o) === "ok") &&
             (filtroLoja === "todas" || o.loja === filtroLoja) &&
             (!buscaOferta.trim() || o.titulo.toLowerCase().includes(buscaOferta.trim().toLowerCase()))
@@ -767,14 +778,25 @@ export default function FilaPage() {
             Filas limpas ({limpezaPendente.snapshot.length} ofertas). Confirmando remoção definitiva em{" "}
             <strong className="num text-fogo">{limpezaPendente.segundos}s</strong>...
           </span>
-          <button
-            type="button"
-            onClick={desfazerLimpezaFilas}
-            className="inline-flex h-8 items-center gap-1.5 rounded-[8px] bg-acao px-3 text-xs font-bold text-acao-texto hover:bg-acao-forte"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            <span>Desfazer ({limpezaPendente.segundos}s)</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => confirmarLimpezaAgora()}
+              style={{ backgroundColor: "#dc2626", color: "#ffffff" }}
+              className="inline-flex h-8 items-center gap-1.5 rounded-[8px] px-3 text-xs font-bold shadow-xs hover:opacity-90"
+            >
+              <Check className="h-3.5 w-3.5" />
+              <span>Confirmar agora</span>
+            </button>
+            <button
+              type="button"
+              onClick={desfazerLimpezaFilas}
+              className="inline-flex h-8 items-center gap-1.5 rounded-[8px] bg-acao px-3 text-xs font-bold text-acao-texto hover:bg-acao-forte"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>Desfazer ({limpezaPendente.segundos}s)</span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -1013,6 +1035,131 @@ export default function FilaPage() {
             );
           })}
         </div>
+
+        {/* ESTEIRAS POR GRUPO & NICHO (SEMPRE VISIVEL NA PAGINA PRINCIPAL) */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-linha bg-fundo/60 px-3 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 font-bold text-tinta">Esteiras por Nicho:</span>
+            <button
+              type="button"
+              onClick={() => setGrupoEsteiraJid("todos")}
+              className={`rounded-full px-3 py-1 font-semibold transition ${
+                grupoEsteiraJid === "todos"
+                  ? "bg-acao text-acao-texto"
+                  : "border border-linha-forte bg-superficie text-tinta-2 hover:text-tinta"
+              }`}
+            >
+              Geral (Todas)
+            </button>
+            {Object.values(gruposConfig).map((gc) => (
+              <button
+                key={gc.jid}
+                type="button"
+                onClick={() => setGrupoEsteiraJid(gc.jid)}
+                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-semibold transition ${
+                  grupoEsteiraJid === gc.jid
+                    ? "bg-fogo text-white"
+                    : "border border-linha-forte bg-superficie text-tinta-2 hover:text-tinta"
+                }`}
+              >
+                <span>{gc.nome || gc.jid}</span>
+                {gc.nicho && gc.nicho !== "geral" && (
+                  <span className="rounded bg-black/15 px-1.5 py-0.5 text-[10px] uppercase">
+                    {gc.nicho}
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setNovaEsteiraAberta((v) => !v)}
+            className="inline-flex h-8 items-center gap-1 rounded-[8px] border border-linha-forte bg-superficie px-3 text-xs font-semibold text-tinta hover:border-fogo hover:text-fogo"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>Nova Esteira / Nicho</span>
+          </button>
+        </div>
+
+        {novaEsteiraAberta && (
+          <div className="flex flex-wrap items-end gap-2 rounded-[10px] border border-fogo/30 bg-fogo/5 p-3 text-xs">
+            {gruposWa.length > 0 && (
+              <div>
+                <label className="mb-1 block font-semibold text-tinta-2">Grupo do WhatsApp</label>
+                <select
+                  value={novaEsteiraJid}
+                  onChange={(e) => {
+                    const jid = e.target.value;
+                    setNovaEsteiraJid(jid);
+                    const g = gruposWa.find((x) => x.jid === jid);
+                    if (g) setNovaEsteiraNome(g.nome);
+                  }}
+                  className="h-8 rounded-[8px] border border-linha-forte bg-superficie px-2.5 text-xs text-tinta"
+                >
+                  <option value="">Selecionar grupo...</option>
+                  {gruposWa.map((g) => (
+                    <option key={g.jid} value={g.jid}>
+                      {g.nome}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <div>
+              <label className="mb-1 block font-semibold text-tinta-2">Nome da Esteira</label>
+              <input
+                type="text"
+                value={novaEsteiraNome}
+                onChange={(e) => setNovaEsteiraNome(e.target.value)}
+                placeholder="Ex.: Grupo Cosméticos"
+                className="h-8 rounded-[8px] border border-linha-forte bg-superficie px-2.5 text-xs text-tinta"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold text-tinta-2">Nicho</label>
+              <select
+                value={novaEsteiraNicho}
+                onChange={(e) => setNovaEsteiraNicho(e.target.value)}
+                className="h-8 rounded-[8px] border border-linha-forte bg-superficie px-2.5 text-xs font-semibold text-tinta"
+              >
+                <option value="cosmeticos">Cosméticos &amp; Beleza</option>
+                <option value="tech">Tech &amp; Eletrônicos</option>
+                <option value="casa">Casa &amp; Cozinha</option>
+                <option value="moda">Moda &amp; Esporte</option>
+                <option value="games">Games &amp; PC</option>
+                <option value="mercado">Mercado &amp; Saúde</option>
+                <option value="geral">Geral (todas)</option>
+              </select>
+            </div>
+            <div className="min-w-[160px] flex-1">
+              <label className="mb-1 block font-semibold text-tinta-2">Palavras-chave extras (opcional)</label>
+              <input
+                type="text"
+                value={novaEsteiraPalavras}
+                onChange={(e) => setNovaEsteiraPalavras(e.target.value)}
+                placeholder="Ex.: perfume, creme, shampoo"
+                className="h-8 w-full rounded-[8px] border border-linha-forte bg-superficie px-2.5 text-xs text-tinta"
+              />
+            </div>
+            <button
+              type="button"
+              disabled={salvandoNicho}
+              onClick={async () => {
+                const jidFinal = novaEsteiraJid.trim() || `esteira_${Date.now().toString(36)}`;
+                const nomeFinal = novaEsteiraNome.trim() || "Nova Esteira";
+                await salvarNichoGrupo(jidFinal, nomeFinal, novaEsteiraNicho, novaEsteiraPalavras);
+                setGrupoEsteiraJid(jidFinal);
+                setNovaEsteiraAberta(false);
+                setNovaEsteiraNome("");
+                setNovaEsteiraPalavras("");
+              }}
+              className="h-8 rounded-[8px] bg-acao px-4 text-xs font-semibold text-acao-texto hover:bg-acao-forte disabled:opacity-50"
+            >
+              Criar Esteira
+            </button>
+          </div>
+        )}
       </div>
 
       {/* KANBAN DRAG & DROP */}
@@ -1517,132 +1664,7 @@ export default function FilaPage() {
 
           <div className="flex items-center justify-between text-xs text-tinta-3">
             <span>{destinosSelecionados.length} selecionado(s)</span>
-            {/* ESTEIRAS POR GRUPO & NICHO (SEMPRE VISIVEL) */}
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-linha bg-fundo/60 px-3 py-2.5 text-xs">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="mr-1 font-bold text-tinta">Esteiras:</span>
-            <button
-              type="button"
-              onClick={() => setGrupoEsteiraJid("todos")}
-              className={`rounded-full px-3 py-1 font-semibold transition ${
-                grupoEsteiraJid === "todos"
-                  ? "bg-acao text-acao-texto"
-                  : "border border-linha-forte bg-superficie text-tinta-2 hover:text-tinta"
-              }`}
-            >
-              Geral (Todas)
-            </button>
-            {Object.values(gruposConfig).map((gc) => (
-              <button
-                key={gc.jid}
-                type="button"
-                onClick={() => setGrupoEsteiraJid(gc.jid)}
-                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-semibold transition ${
-                  grupoEsteiraJid === gc.jid
-                    ? "bg-fogo text-white"
-                    : "border border-linha-forte bg-superficie text-tinta-2 hover:text-tinta"
-                }`}
-              >
-                <span>{gc.nome || gc.jid}</span>
-                {gc.nicho && gc.nicho !== "geral" && (
-                  <span className="rounded bg-black/15 px-1.5 py-0.5 text-[10px] uppercase">
-                    {gc.nicho}
-                  </span>
-                )}
-              </button>
-            ))}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setNovaEsteiraAberta((v) => !v)}
-            className="inline-flex h-8 items-center gap-1 rounded-[8px] border border-linha-forte bg-superficie px-3 text-xs font-semibold text-tinta hover:border-fogo hover:text-fogo"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>Nova Esteira / Nicho</span>
-          </button>
-        </div>
-
-        {novaEsteiraAberta && (
-          <div className="flex flex-wrap items-end gap-2 rounded-[10px] border border-fogo/30 bg-fogo/5 p-3 text-xs">
-            {gruposWa.length > 0 && (
-              <div>
-                <label className="mb-1 block font-semibold text-tinta-2">Grupo do WhatsApp</label>
-                <select
-                  value={novaEsteiraJid}
-                  onChange={(e) => {
-                    const jid = e.target.value;
-                    setNovaEsteiraJid(jid);
-                    const g = gruposWa.find((x) => x.jid === jid);
-                    if (g) setNovaEsteiraNome(g.nome);
-                  }}
-                  className="h-8 rounded-[8px] border border-linha-forte bg-superficie px-2.5 text-xs text-tinta"
-                >
-                  <option value="">Selecionar grupo...</option>
-                  {gruposWa.map((g) => (
-                    <option key={g.jid} value={g.jid}>
-                      {g.nome}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-            <div>
-              <label className="mb-1 block font-semibold text-tinta-2">Nome da Esteira</label>
-              <input
-                type="text"
-                value={novaEsteiraNome}
-                onChange={(e) => setNovaEsteiraNome(e.target.value)}
-                placeholder="Ex.: Grupo Cosméticos"
-                className="h-8 rounded-[8px] border border-linha-forte bg-superficie px-2.5 text-xs text-tinta"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block font-semibold text-tinta-2">Nicho</label>
-              <select
-                value={novaEsteiraNicho}
-                onChange={(e) => setNovaEsteiraNicho(e.target.value)}
-                className="h-8 rounded-[8px] border border-linha-forte bg-superficie px-2.5 text-xs font-semibold text-tinta"
-              >
-                <option value="cosmeticos">Cosméticos &amp; Beleza</option>
-                <option value="tech">Tech &amp; Eletrônicos</option>
-                <option value="casa">Casa &amp; Cozinha</option>
-                <option value="moda">Moda &amp; Esporte</option>
-                <option value="games">Games &amp; PC</option>
-                <option value="mercado">Mercado &amp; Saúde</option>
-                <option value="geral">Geral (todas)</option>
-              </select>
-            </div>
-            <div className="flex-1 min-w-[160px]">
-              <label className="mb-1 block font-semibold text-tinta-2">Palavras-chave extras (opcional)</label>
-              <input
-                type="text"
-                value={novaEsteiraPalavras}
-                onChange={(e) => setNovaEsteiraPalavras(e.target.value)}
-                placeholder="Ex.: perfume, creme, shampoo"
-                className="h-8 w-full rounded-[8px] border border-linha-forte bg-superficie px-2.5 text-xs text-tinta"
-              />
-            </div>
-            <button
-              type="button"
-              disabled={salvandoNicho}
-              onClick={async () => {
-                const jidFinal = novaEsteiraJid.trim() || `esteira_${Date.now().toString(36)}`;
-                const nomeFinal = novaEsteiraNome.trim() || "Nova Esteira";
-                await salvarNichoGrupo(jidFinal, nomeFinal, novaEsteiraNicho, novaEsteiraPalavras);
-                setGrupoEsteiraJid(jidFinal);
-                setNovaEsteiraAberta(false);
-                setNovaEsteiraNome("");
-                setNovaEsteiraPalavras("");
-              }}
-              className="h-8 rounded-[8px] bg-acao px-4 text-xs font-semibold text-acao-texto hover:bg-acao-forte disabled:opacity-50"
-            >
-              Criar Esteira
-            </button>
-          </div>
-        )}
-
-        {destinosSelecionados.length > 0 && (
+            {destinosSelecionados.length > 0 && (
               <button
                 type="button"
                 onClick={() => setDestinosSelecionados([])}
@@ -1689,47 +1711,57 @@ export default function FilaPage() {
         </div>
       </Gaveta>
 
-      <Gaveta
-        aberta={confirmarLimpar}
-        aoFechar={() => setConfirmarLimpar(false)}
-        titulo="Limpar todas as filas"
-        subtitulo="Tem certeza que deseja limpar Captadas, Na Fila e Disparadas & Vitrine?"
-      >
-        <div className="space-y-4">
-          <div className="rounded-[12px] border border-linha bg-fundo p-4 text-xs text-tinta-2 space-y-1.5">
-            <p>
-              • <strong>Captadas:</strong> {ofertas.filter((o) => o.status === "nova").length} oferta(s)
+      {confirmarLimpar && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <button
+            type="button"
+            aria-label="Fechar confirmação"
+            onClick={() => setConfirmarLimpar(false)}
+            className="absolute inset-0 bg-black/50 backdrop-blur-[2px]"
+          />
+          <div className="relative z-10 w-full max-w-md space-y-4 rounded-[16px] border border-linha bg-superficie p-6 shadow-2xl">
+            <div>
+              <h2 className="font-display text-lg font-bold text-tinta">Limpar todas as filas</h2>
+              <p className="mt-1 text-xs text-tinta-3">
+                Tem certeza que deseja limpar Captadas, Na Fila e Disparadas &amp; Vitrine?
+              </p>
+            </div>
+            <div className="space-y-1.5 rounded-[12px] border border-linha bg-fundo p-4 text-xs text-tinta-2">
+              <p>
+                • <strong>Captadas:</strong> {ofertas.filter((o) => o.status === "nova").length} oferta(s)
+              </p>
+              <p>
+                • <strong>Na Fila:</strong> {ofertas.filter((o) => o.status === "aprovada").length} oferta(s)
+              </p>
+              <p>
+                • <strong>Disparadas &amp; Vitrine:</strong>{" "}
+                {ofertas.filter((o) => o.status === "enviada").length} oferta(s)
+              </p>
+            </div>
+            <p className="text-xs text-tinta-3">
+              Após clicar em <strong>Confirmar limpeza</strong>, você ainda terá <strong>15 segundos</strong> para desfazer (ou confirmar na hora).
             </p>
-            <p>
-              • <strong>Na Fila:</strong> {ofertas.filter((o) => o.status === "aprovada").length} oferta(s)
-            </p>
-            <p>
-              • <strong>Disparadas &amp; Vitrine:</strong>{" "}
-              {ofertas.filter((o) => o.status === "enviada").length} oferta(s)
-            </p>
-          </div>
-          <p className="text-xs text-tinta-3">
-            Após confirmar, você terá <strong>15 segundos</strong> para desfazer caso mude de ideia.
-          </p>
-          <div className="flex items-center justify-end gap-2">
-            <button
-              type="button"
-              onClick={() => setConfirmarLimpar(false)}
-              className="h-10 rounded-[10px] border border-linha-forte bg-superficie px-4 text-sm font-semibold text-tinta hover:bg-rebaixo"
-            >
-              Cancelar
-            </button>
-            <button
-              type="button"
-              onClick={iniciarLimpezaFilas}
-              className="inline-flex h-10 items-center gap-2 rounded-[10px] bg-perigo px-4 text-sm font-semibold text-white hover:opacity-90"
-            >
-              <Trash2 className="h-4 w-4" />
-              <span>Confirmar limpeza</span>
-            </button>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmarLimpar(false)}
+                className="h-10 rounded-[10px] border border-linha-forte bg-superficie px-4 text-sm font-semibold text-tinta hover:bg-rebaixo"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={iniciarLimpezaFilas}
+                style={{ backgroundColor: "#dc2626", color: "#ffffff" }}
+                className="inline-flex h-10 items-center gap-2 rounded-[10px] px-4 text-sm font-bold shadow-sm transition hover:opacity-90"
+              >
+                <Trash2 className="h-4 w-4" />
+                <span>Confirmar limpeza</span>
+              </button>
+            </div>
           </div>
         </div>
-      </Gaveta>
+      )}
     </div>
   );
 }

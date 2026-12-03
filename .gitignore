@@ -4,6 +4,9 @@ out/
 dados/*.db
 dados/*.db-wal
 dados/*.db-shm
+dados/midia/
+dados/backups/
+dados/users/
 .env
 .env.local
 *.log

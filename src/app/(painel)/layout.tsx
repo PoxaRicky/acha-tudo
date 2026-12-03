@@ -43,8 +43,8 @@ export default async function PainelLayout({
   ).length;
 
   const ofertasAtivas = db
-    .prepare("SELECT * FROM ofertas WHERE status IN ('nova', 'aprovada', 'enviada') LIMIT 100")
-    .all() as unknown as Oferta[];
+    .prepare("SELECT titulo, preco, status FROM ofertas WHERE status IN ('nova', 'aprovada', 'enviada') LIMIT 100")
+    .all() as unknown as Array<Pick<Oferta, "titulo" | "preco" | "status">>;
 
   const contatos = dbV3
     .prepare("SELECT * FROM crm_contatos WHERE status != 'converteu'")

@@ -38,6 +38,7 @@ const TOKEN = process.env.WHATSAPP_TOKEN || "";
 const APP_URL = (process.env.APP_URL || "http://127.0.0.1:3000").replace(/\/+$/, "");
 const ESPELHO_FILE = path.resolve(process.cwd(), ".espelho.json");
 const INSTANCIAS_FILE = path.resolve(process.cwd(), ".instancias.json");
+const MIDIA_DIR = path.resolve(process.cwd(), "..", "..", "dados", "midia");
 const CACHE_GRUPOS_TTL_MS = 5 * 60_000;
 
 type Estado = "desconectado" | "aguardando_qr" | "reconectando" | "conectado";
@@ -87,6 +88,12 @@ const logger = pino({ level: "silent" });
 const instancias = new Map<string, InstanciaWa>();
 const enviadosIds = new Set<string>();
 const processadosIds = new Set<string>();
+const processadosTextoRecente = new Map<string, number>();
+
+function chaveTextoEspelho(usuarioId: string, texto: string): string {
+  const norm = texto.toLowerCase().replace(/\s+/g, " ").trim().slice(0, 220);
+  return `${usuarioId}::${norm}`;
+}
 const nomesGrupos = new Map<string, string>();
 const historicoGrupos = new Map<string, MsgCache[]>();
 const gruposRawMetadata = new Map<string, GroupMetadata>();
@@ -441,11 +448,25 @@ function obterRegistrosEspelhoParaJid(uidInstancia: string, jid: string): Espelh
 }
 
 async function processarMensagemGrupoEspelhado(item: MsgCache, registro: EspelhoRegistro): Promise<boolean> {
-  if (item.timestampMs < registro.selecionado_em_ms - 2 * 3600_000) return false;
+  const limite3hMs = Date.now() - 3 * 3600_000;
+  if (item.timestampMs < Math.max(limite3hMs, registro.selecionado_em_ms - 2 * 60_000)) return false;
 
   const chaveProc = `${registro.usuario_id}::${item.id}`;
   if (processadosIds.has(chaveProc)) return false;
   processadosIds.add(chaveProc);
+  if (processadosIds.size > 5000) {
+    const first = processadosIds.values().next().value;
+    if (first) processadosIds.delete(first);
+  }
+
+  const chaveTxt = chaveTextoEspelho(registro.usuario_id, item.texto);
+  const vistoEm = processadosTextoRecente.get(chaveTxt) || 0;
+  if (Date.now() - vistoEm < 6 * 3600_000) return false;
+  processadosTextoRecente.set(chaveTxt, Date.now());
+  if (processadosTextoRecente.size > 2000) {
+    const firstTxt = processadosTextoRecente.keys().next().value;
+    if (firstTxt) processadosTextoRecente.delete(firstTxt);
+  }
 
   const nomeGrupo = nomesGrupos.get(item.jid) || item.jid;
   const origemLabel = `WhatsApp · ${nomeGrupo}`;
@@ -748,6 +769,16 @@ async function conectarInstancia(id = "principal", nome?: string) {
       guardarNoHistorico(item);
 
       if (regs.length > 0) {
+        const limite3hMs = Date.now() - 3 * 3600_000;
+        const regsPendentes = regs.filter((r) => {
+          if (tsMs < Math.max(limite3hMs, r.selecionado_em_ms - 2 * 60_000)) return false;
+          if (processadosIds.has(`${r.usuario_id}::${msgId}`)) return false;
+          const visto = processadosTextoRecente.get(chaveTextoEspelho(r.usuario_id, texto)) || 0;
+          if (Date.now() - visto < 6 * 3600_000) return false;
+          return true;
+        });
+        if (regsPendentes.length === 0) return;
+
         (async () => {
           const msgUnwrapped = desembruharMensagemWa(msgContent);
           if (msgUnwrapped && "imageMessage" in msgUnwrapped && fullMsg) {
@@ -758,13 +789,16 @@ async function conectarInstancia(id = "principal", nome?: string) {
               } as WAMessage;
               const mediaBuf = (await downloadMediaMessage(msgParaDownload, "buffer", {})) as Buffer;
               if (mediaBuf && mediaBuf.length > 1000 && mediaBuf.length < 2_500_000) {
-                item.imagemDataUrl = `data:image/jpeg;base64,${mediaBuf.toString("base64")}`;
+                await fs.mkdir(MIDIA_DIR, { recursive: true });
+                const nomeArq = `wa_${msgId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 32)}.jpg`;
+                await fs.writeFile(path.join(MIDIA_DIR, nomeArq), mediaBuf);
+                item.imagemDataUrl = `/api/midia/${nomeArq}`;
               }
             } catch {
               /* segue com og:image */
             }
           }
-          for (const r of regs) {
+          for (const r of regsPendentes) {
             await processarMensagemGrupoEspelhado(item, r);
           }
         })().catch(() => {});
@@ -1196,9 +1230,36 @@ const server = http.createServer(async (req, res) => {
 
       const dataImgRaw = imagemBase64 || (imagemUrl.startsWith("data:image/") ? imagemUrl : "");
       const imgLimpa = imagemUrl.replace(/\{sanitized_title\}/gi, "").trim();
-      const imgNorm = imgLimpa.startsWith("//") ? `https:${imgLimpa}` : imgLimpa;
+      const imgNorm = imgLimpa.startsWith("/api/midia/")
+        ? `${APP_URL}${imgLimpa}`
+        : imgLimpa.startsWith("//")
+        ? `https:${imgLimpa}`
+        : imgLimpa;
       let sent;
-      if (dataImgRaw) {
+      if (imgLimpa.startsWith("/api/midia/")) {
+        try {
+          const nomeLocal = path.basename(imgLimpa).replace(/[^a-zA-Z0-9._-]/g, "");
+          const caminhoLocal = path.join(MIDIA_DIR, nomeLocal);
+          if (nomeLocal && fsSync.existsSync(caminhoLocal)) {
+            const buf = await fs.readFile(caminhoLocal);
+            if (buf.length > 200) {
+              const norm = await normalizarImagemParaWhatsApp(buf);
+              if (norm) {
+                sent = await inst.sock.sendMessage(jid, {
+                  image: norm.buffer,
+                  caption: texto,
+                  mimetype: "image/jpeg",
+                  width: norm.width,
+                  height: norm.height,
+                  jpegThumbnail: norm.jpegThumbnail,
+                });
+              }
+            }
+          }
+        } catch {
+          /* fallback abaixo */
+        }
+      } else if (dataImgRaw) {
         try {
           const limpo = dataImgRaw.replace(/^data:image\/[\w+-]+;base64,/, "");
           const buf = Buffer.from(limpo, "base64");
@@ -1294,15 +1355,15 @@ server.listen(PORT, HOST, () => {
   }
 });
 
-// Auto-sync a cada 60s para garantir captura mesmo se o WhatsApp atrasar entrega em tempo real
+// Auto-sync leve a cada 3 minutos apenas se nao chegaram mensagens recentes
 setInterval(() => {
   const conectadas = Array.from(instancias.values()).filter((i) => i.sock && i.estado === "conectado");
   if (conectadas.length === 0 || espelhosMap.size === 0) return;
   for (const reg of espelhosMap.values()) {
     const ancora = ultimasChavesGrupo.get(reg.jid);
-    if (!ancora) continue;
+    if (!ancora || Date.now() - ancora.timestampMs < 2 * 60_000) continue;
     for (const inst of conectadas) {
-      inst.sock?.fetchMessageHistory?.(15, ancora.key, ancora.timestampMs).catch(() => {});
+      inst.sock?.fetchMessageHistory?.(8, ancora.key, ancora.timestampMs).catch(() => {});
     }
   }
-}, 60_000);
+}, 180_000);

@@ -61,7 +61,7 @@ const RE_FONTE_INTERMEDIARIA =
   /(?:canaltech\.com\.br|promobit\.com\.br|adrenaline\.com\.br|tudocelular\.com|tecnoblog\.net|olhardigital\.com\.br|meiobit\.com|pelando\.com\.br|gatry\.com)/i;
 
 export const RE_URL_INSTITUCIONAL =
-  /(?:especiais\.magazineluiza\.com\.br\/seguranca|\/privacidade|\/politica-de-privacidade|\/programa-de-integridade|\/termos-de-uso|\/quem-somos|\/trabalhe-conosco|\/central-de-atendimento|\/ajuda\/|ir\.canalte\.ch\/ct-12579|canaltech\.com\.br\/m\/)/i;
+  /(?:especiais\.magazineluiza\.com\.br\/seguranca|\/privacidade|\/politica-de-privacidade|\/programa-de-integridade|\/termos-de-uso|\/quem-somos|\/trabalhe-conosco|\/central-de-atendimento|\/ajuda\/|ir\.canalte\.ch\/ct-12579|canaltech\.com\.br\/m\/|shopee\.com\.br\/m\/|s\.shopee\.com\.br\/5q9BJUYQ8z)/i;
 
 function escolherMelhorUrlLoja(urls: string[]): string | null {
   const candidatas = urls
@@ -81,7 +81,7 @@ function escolherMelhorUrlLoja(urls: string[]): string | null {
 
   // 2. Links diretos de produto em loja/encurtador oficial
   const direta = candidatas.find((u) =>
-    /(?:amazon\.com(?:\.br)?\/(?:dp|gp\/product|.*\/dp)\/|amzn\.to\/|a\.co\/|mercadoli(?:vre|bre)\.com(?:\.br)?\/(?:p\/MLB|.*MLB-?\d+|sec\/|social\/)|meli\.la\/|shopee\.com\.br\/.+-i\.\d+|shope\.ee\/|s\.shopee\.com\.br\/|aliexpress\.com\/item\/|s\.click\.aliexpress\.com\/|magazineluiza\.com\.br\/.+\/p\/|kabum\.com\.br\/produto\/)/i.test(
+    /(?:amazon\.com(?:\.br)?\/(?:dp|gp\/product|.*\/dp)\/|amzn\.to\/|a\.co\/|mercadoli(?:vre|bre)\.com(?:\.br)?\/(?:p\/MLB|.*MLB-?\d+|sec\/|social\/)|meli\.la\/|shopee\.com\.br\/(?:.+-i\.\d+|(?:product|opaanlp)\/\d+\/\d+)|shope\.ee\/|s\.shopee\.com\.br\/|aliexpress\.com\/item\/|s\.click\.aliexpress\.com\/|magazineluiza\.com\.br\/.+\/p\/|kabum\.com\.br\/produto\/)/i.test(
       u
     )
   );
@@ -188,11 +188,12 @@ export async function resolverLinkLojaReal(
   const ua =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-  // 1. Se ja veio no XML/HTML bruto do RSS, extrai sem fazer requisicao HTTP extra
-  if (conteudoBruto) {
+  // 1. Se ja veio no XML/HTML bruto do RSS (apenas XML/HTML com tags, nao texto multi-link do WhatsApp), extrai sem fazer requisicao HTTP extra
+  if (conteudoBruto && /<(?:item|entry|article|a\s)/i.test(conteudoBruto)) {
     const noXml = escolherMelhorUrlLoja(extrairUrlsDeTextoBruto(conteudoBruto));
     if (noXml) {
-      return await desencurtarUrl(noXml);
+      const des = await desencurtarUrl(noXml);
+      if (!RE_URL_INSTITUCIONAL.test(des)) return des;
     }
   }
 
@@ -526,10 +527,14 @@ async function coletarPromobit(fonte: Fonte, marca: Marca): Promise<ResultadoCol
       (loja === "aliexpress" && Boolean(marca.aliexpress_id?.trim())) ||
       (loja === "awin" && Boolean(marca.awin_id?.trim()));
 
+    // Limite rigido de 3 horas de vida para nao captar ofertas velhas/expiradas
+    const limiteIdadeMs = Date.now() - 3 * 3600_000;
     const vistas = new Set<number>();
     const lista = brutas
       .filter((o) => {
         if (!o.offerTitle || !o.offerId || vistas.has(o.offerId)) return false;
+        const pubMs = o.offerPublished ? Date.parse(o.offerPublished) : 0;
+        if (pubMs > 0 && pubMs < limiteIdadeMs) return false;
         vistas.add(o.offerId);
         return true;
       })
@@ -542,7 +547,7 @@ async function coletarPromobit(fonte: Fonte, marca: Marca): Promise<ResultadoCol
         const tB = (b.offerPublished && Date.parse(b.offerPublished)) || 0;
         return tB - tA;
       })
-      .slice(0, 30);
+      .slice(0, 12);
 
     res.lidas = lista.length;
     getDbV4();
@@ -600,7 +605,7 @@ async function coletarPromobit(fonte: Fonte, marca: Marca): Promise<ResultadoCol
       const liberarPromobit = reservarDedup(hashDedup, titulo);
 
       let urlOriginal = await resolverUrlPromobit(Number(o.offerId), urlPaginaPromobit);
-      if (/promobit\.com\.br/i.test(urlOriginal)) {
+      if (/promobit\.com\.br/i.test(urlOriginal) || RE_URL_INSTITUCIONAL.test(urlOriginal)) {
         const resolvidaPorBusca = await resolverProdutoNaLojaPorBusca(
           titulo,
           lojaDeclarada,
@@ -608,6 +613,12 @@ async function coletarPromobit(fonte: Fonte, marca: Marca): Promise<ResultadoCol
         );
         if (resolvidaPorBusca) {
           urlOriginal = resolvidaPorBusca;
+        } else {
+          // Promobit bloqueia /Redirect/to/ por GoCache na Shopee e a pagina so traz link de cupom (/m/cupom-de-desconto).
+          // Sem URL direta de produto real, descarta para NUNCA mandar link de cupom ou pesquisa generica!
+          if (typeof liberarPromobit === "function") liberarPromobit();
+          res.filtradas++;
+          continue;
         }
       }
       let imagem = o.offerPhoto
@@ -806,8 +817,9 @@ export async function coletarFonteRss(fonte: Fonte): Promise<ResultadoColeta> {
 
     const xml = await response.text();
     const itens = xml.match(/<(?:item|entry)[\s\S]*?<\/(?:item|entry)>/gi) || [];
-    const limiteItens = itens.slice(0, 15);
+    const limiteItens = itens.slice(0, 8);
     res.lidas = limiteItens.length;
+    const limiteIdadeRssMs = Date.now() - 3 * 3600_000;
 
     getDbV4();
     const insertStmt = db.prepare(`
@@ -819,6 +831,12 @@ export async function coletarFonteRss(fonte: Fonte): Promise<ResultadoColeta> {
     `);
 
     for (const bloco of limiteItens) {
+      const pubDatePre = extrairTagXml(bloco, "pubDate") || extrairTagXml(bloco, "updated");
+      const pubMsPre = pubDatePre ? Date.parse(pubDatePre) : 0;
+      if (pubMsPre > 0 && pubMsPre < limiteIdadeRssMs) {
+        res.filtradas++;
+        continue;
+      }
       const titulo = limparTituloOferta(extrairTagXml(bloco, "title"));
       const descricao =
         extrairTagXml(bloco, "description") || extrairTagXml(bloco, "summary");

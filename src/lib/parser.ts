@@ -142,8 +142,9 @@ export function extrairUrl(texto: string): string {
   // Quando a mensagem traz 2+ links (ex: "1 - Resgate o cupom aqui" + "2 - Loja oficial"), prefere o link do produto (sem "resgate/cupom")
   const deProduto = encontradas.filter(
     (x) =>
-      !/resgat[ea]|pegue\s+o\s+cupom|ative\s+o\s+cupom|\/m\/cupom|\/cupons\b/i.test(x.contexto) &&
-      !/\/m\/cupom|\/cupons\b/i.test(x.url)
+      !/resgat[ea]|pegue\s+o\s+cupom|ative\s+o\s+cupom|cupom\s+aqui|outros?\s+cupons?|todos?\s+os?\s+cupons?|\/m\/|\/cupons\b/i.test(
+        x.contexto
+      ) && !/\/m\/|\/cupons\b/i.test(x.url)
   );
   return (deProduto[deProduto.length - 1] || encontradas[encontradas.length - 1])!.url;
 }
@@ -356,16 +357,20 @@ export async function parsearTextoOferta(
   textoBruto: string,
   marca: Marca
 ): Promise<OfertaParseada> {
+  const ehUrlCupomShopee = (u: string) =>
+    /shopee\.com\.br\/(?:m\/|cupons\b|search\b)/i.test(u) || /^https?:\/\/s\.shopee\.com\.br\//i.test(u);
+
   const urlEncontrada = extrairUrl(textoBruto);
   let urlExpandida = urlEncontrada ? await resolverLinkLojaReal(urlEncontrada, textoBruto) : "";
-  // Se o primeiro link expandiu para pagina de cupom da Shopee (/m/cupom), tenta outros links da mensagem
-  if (/shopee\.com\.br\/m\/cupom/i.test(urlExpandida)) {
-    const todosLinks = (textoBruto.match(/https?:\/\/[^\s<>()]+/gi) || []).filter(
-      (u) => u !== urlEncontrada
-    );
+  // Se o link escolhido expandiu para central de cupons/campanha da Shopee (/m/...), testa os demais links da mensagem (do fim para o inicio, onde fica o link do produto)
+  if (ehUrlCupomShopee(urlExpandida)) {
+    const todosLinks = (textoBruto.match(/https?:\/\/[^\s<>()]+/gi) || [])
+      .map((u) => u.replace(/[.,;!?]+$/, ""))
+      .filter((u) => u !== urlEncontrada)
+      .reverse();
     for (const alt of todosLinks) {
-      const expAlt = await resolverLinkLojaReal(alt, textoBruto);
-      if (expAlt && !/shopee\.com\.br\/m\/cupom/i.test(expAlt)) {
+      const expAlt = await resolverLinkLojaReal(alt, "");
+      if (expAlt && !ehUrlCupomShopee(expAlt)) {
         urlExpandida = expAlt;
         break;
       }

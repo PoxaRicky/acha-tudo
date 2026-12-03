@@ -106,8 +106,9 @@ if (fs.existsSync(path.join(waDir, "node_modules"))) {
   console.log("[tudo] servicos/whatsapp nao instalado. Rode: cd servicos/whatsapp && npm install");
 }
 
-// Loop unico e leve (30s) para evitar multiplos timers concorrentes e poupar CPU
+// Loop unico e leve (45s) para evitar multiplos timers concorrentes e poupar CPU
 let rodando = false;
+let ultimaColeta = 0;
 let ultimoDisparo = 0;
 let ultimoCheckWa = 0;
 let ultimaManutencao = 0;
@@ -133,7 +134,8 @@ async function cicloUnico() {
       const cfg = autoData?.config;
 
       if (cfg?.ativo) {
-        if (cfg.coletar_rss) {
+        if (cfg.coletar_rss && agora - ultimaColeta >= 120_000) {
+          ultimaColeta = agora;
           const colRes = await fetch(`${appUrl}/api/fontes/coletar`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -153,7 +155,7 @@ async function cicloUnico() {
           const run = await fetch(`${appUrl}/api/automacao`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ forcar: false }),
+            body: JSON.stringify({ forcar: false, pular_coleta: true }),
           });
           const out = await run.json().catch(() => ({}));
           if (out?.executado) {
@@ -196,7 +198,7 @@ async function cicloUnico() {
 }
 
 const inicioTimer = setTimeout(cicloUnico, 8_000);
-const timerUnico = setInterval(cicloUnico, 30_000);
+const timerUnico = setInterval(cicloUnico, 45_000);
 
 function encerrar() {
   encerrando = true;

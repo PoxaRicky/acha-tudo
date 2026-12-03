@@ -108,8 +108,9 @@ export default function OfertasPage() {
   useEffect(() => {
     carregar();
     const id = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
       carregar().catch(() => {});
-    }, 15000);
+    }, 25000);
     fetch("/api/config")
       .then((r) => r.json())
       .then((d: { config?: { arroba_marca?: string; logo_data_url?: string } }) => {
