@@ -180,6 +180,8 @@ export default function FilaPage() {
     id: string;
     key: Record<string, unknown>;
     texto: string;
+    jid?: string;
+    modo?: "responder" | "editar";
   } | null>(null);
   const [editandoOferta, setEditandoOferta] = useState<OfertaEsteira | null>(null);
   const [editTitulo, setEditTitulo] = useState("");
@@ -714,6 +716,29 @@ export default function FilaPage() {
     if (alvos.length === 0 || !msgTexto.trim()) return;
     setEnviandoMsg(true);
     try {
+      if (respondendoPost?.modo === "editar") {
+        const res = await fetch("/api/whatsapp/mensagem", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            destino: respondendoPost.jid || alvos[0],
+            texto: msgTexto.trim(),
+            key: respondendoPost.key,
+            instancia: instanciaAtiva || undefined,
+          }),
+        });
+        const d = (await res.json().catch(() => ({}))) as { ok?: boolean };
+        if (d.ok) {
+          setAviso("Post editado diretamente no WhatsApp!");
+          setMsgTexto("");
+          setRespondendoPost(null);
+          await carregarUltimosEnviados(respondendoPost.jid || alvos[0]);
+        } else {
+          setAviso("Não foi possível editar este post (o WhatsApp permite editar até ~15 min após o envio).");
+        }
+        return;
+      }
+
       const res = await fetch("/api/whatsapp/mensagem", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1672,15 +1697,6 @@ export default function FilaPage() {
                             >
                               <Pencil className="h-3.5 w-3.5" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => abrirEdicaoOferta(o)}
-                              title="Editar oferta (título, foto, link, cupom)"
-                              aria-label="Editar oferta"
-                              className="grid h-8 w-8 shrink-0 place-items-center rounded-[8px] border border-linha-forte bg-fundo text-tinta-3 transition hover:border-fogo hover:text-fogo"
-                            >
-                              <Pencil className="h-3.5 w-3.5" />
-                            </button>
                             {o.url_afiliado && (
                               <a
                                 href={o.url_afiliado}
@@ -1692,15 +1708,6 @@ export default function FilaPage() {
                                 <ExternalLink className="h-3.5 w-3.5" />
                               </a>
                             )}
-                            <button
-                              type="button"
-                              onClick={() => abrirEdicaoOferta(o)}
-                              title="Editar oferta (título, foto, link, cupom)"
-                              aria-label="Editar oferta"
-                              className="grid h-8 w-8 shrink-0 place-items-center rounded-[8px] border border-linha-forte bg-fundo text-tinta-3 transition hover:border-fogo hover:text-fogo"
-                            >
-                              <Pencil className="h-3.5 w-3.5" />
-                            </button>
                             {o.url_afiliado && (
                               <button
                                 type="button"
@@ -1753,15 +1760,6 @@ export default function FilaPage() {
                               <span className="truncate">
                                 {acaoId === o.id ? "Disparando..." : labelDestinoBotao}
                               </span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => abrirEdicaoOferta(o)}
-                              title="Editar oferta (título, foto, link, cupom)"
-                              aria-label="Editar oferta"
-                              className="grid h-8 w-8 shrink-0 place-items-center rounded-[8px] border border-linha-forte bg-fundo text-tinta-3 transition hover:border-fogo hover:text-fogo"
-                            >
-                              <Pencil className="h-3.5 w-3.5" />
                             </button>
                             <button
                               type="button"
@@ -2262,6 +2260,8 @@ export default function FilaPage() {
               <span>
                 {enviandoMsg
                   ? "Enviando..."
+                  : respondendoPost?.modo === "editar"
+                  ? "Salvar edição no WhatsApp"
                   : respondendoPost
                   ? "Enviar resposta corrigida"
                   : "Enviar mensagem no grupo"}
@@ -2294,18 +2294,30 @@ export default function FilaPage() {
                   <div key={m.id} className="rounded-[10px] border border-linha bg-fundo p-3 text-xs">
                     <div className="flex items-center justify-between gap-2 text-[10.5px] text-tinta-3">
                       <span>{fmtHora(m.enviado_em)} {m.tem_imagem ? "· com foto" : ""}</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setRespondendoPost({ id: m.id, key: m.key, texto: m.texto });
-                          if (!msgTexto.trim()) {
-                            setMsgTexto("⚠️ Correção: ");
-                          }
-                        }}
-                        className="font-bold text-fogo hover:underline"
-                      >
-                        Responder / Corrigir
-                      </button>
+                      <div className="flex items-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRespondendoPost({ id: m.id, key: m.key, texto: m.texto, jid: m.jid, modo: "editar" });
+                            setMsgTexto(m.texto);
+                          }}
+                          className="font-bold text-acao hover:underline"
+                        >
+                          Editar post
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRespondendoPost({ id: m.id, key: m.key, texto: m.texto, jid: m.jid, modo: "responder" });
+                            if (!msgTexto.trim()) {
+                              setMsgTexto("⚠️ Correção: ");
+                            }
+                          }}
+                          className="font-bold text-fogo hover:underline"
+                        >
+                          Responder
+                        </button>
+                      </div>
                     </div>
                     <p className="mt-1 line-clamp-3 whitespace-pre-line text-tinta-2">{m.texto}</p>
                   </div>

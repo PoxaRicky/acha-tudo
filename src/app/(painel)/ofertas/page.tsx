@@ -11,6 +11,7 @@ import {
   ExternalLink,
   Flame,
   Image as ImageIcon,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
@@ -90,6 +91,13 @@ export default function OfertasPage() {
   const [feedback, setFeedback] = useState<string | null>(null);
   const [disparandoId, setDisparandoId] = useState<string | null>(null);
   const [ofertaCard, setOfertaCard] = useState<Oferta | null>(null);
+  const [editandoOferta, setEditandoOferta] = useState<Oferta | null>(null);
+  const [editTitulo, setEditTitulo] = useState("");
+  const [editPreco, setEditPreco] = useState("");
+  const [editCupom, setEditCupom] = useState("");
+  const [editUrlAfiliado, setEditUrlAfiliado] = useState("");
+  const [editImagemUrl, setEditImagemUrl] = useState("");
+  const [salvandoEdicao, setSalvandoEdicao] = useState(false);
   const [identidade, setIdentidade] = useState({ arroba: "@achatudo", logo: "" });
   const [contagem, setContagem] = useState<Record<string, number>>({});
   const [sincronizando, setSincronizando] = useState(false);
@@ -585,6 +593,23 @@ export default function OfertasPage() {
 
                   <button
                     type="button"
+                    onClick={() => {
+                      setEditandoOferta(o);
+                      setEditTitulo(o.titulo || "");
+                      setEditPreco(o.preco > 0 ? String(o.preco) : "");
+                      setEditCupom(o.cupom || "");
+                      setEditUrlAfiliado(o.url_afiliado || o.url_original || "");
+                      setEditImagemUrl(o.imagem_url || "");
+                    }}
+                    aria-label="Editar oferta"
+                    title="Editar oferta (título, foto, link, cupom)"
+                    className="grid h-9 w-9 shrink-0 place-items-center rounded-[9px] border border-linha-forte text-tinta-3 hover:border-fogo hover:text-fogo"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => excluir(o.id)}
                     aria-label="Excluir"
                     className="grid h-9 w-9 shrink-0 place-items-center rounded-[9px] border border-linha-forte text-tinta-3 hover:border-erro hover:text-erro"
@@ -712,6 +737,104 @@ export default function OfertasPage() {
           onClose={() => setOfertaCard(null)}
         />
       )}
+
+      <Gaveta
+        aberta={Boolean(editandoOferta)}
+        onFechar={() => setEditandoOferta(null)}
+        titulo="Editar oferta"
+        subtitulo="Altere título, preço, cupom, link ou envie uma nova foto — tudo já vem preenchido e sincroniza com a Esteira."
+      >
+        {editandoOferta && (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setSalvandoEdicao(true);
+              try {
+                const res = await fetch(`/api/ofertas/${editandoOferta.id}`, {
+                  method: "PATCH",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    titulo: editTitulo.trim(),
+                    preco: Number(editPreco.replace(",", ".")) || 0,
+                    cupom: editCupom.trim().toUpperCase(),
+                    url_afiliado: editUrlAfiliado.trim(),
+                    imagem_url: editImagemUrl.trim(),
+                  }),
+                });
+                if (res.ok) {
+                  setEditandoOferta(null);
+                  setFeedback("Oferta atualizada e sincronizada com a Esteira!");
+                  await carregar();
+                }
+              } finally {
+                setSalvandoEdicao(false);
+              }
+            }}
+            className="space-y-4"
+          >
+            <div className="flex items-center gap-3 rounded-[12px] border border-linha bg-fundo p-3">
+              {editImagemUrl ? (
+                <img
+                  src={editImagemUrl}
+                  alt={editTitulo}
+                  className="h-16 w-16 shrink-0 rounded-[10px] border border-linha bg-superficie object-cover"
+                />
+              ) : (
+                <div className="grid h-16 w-16 shrink-0 place-items-center rounded-[10px] bg-rebaixo text-[10px] font-bold text-tinta-3">
+                  Sem foto
+                </div>
+              )}
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-[8px] border border-linha-forte bg-superficie px-3 py-1.5 text-xs font-semibold text-tinta hover:border-fogo hover:text-fogo">
+                <ImageIcon className="h-3.5 w-3.5" />
+                <span>Enviar foto do PC</span>
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={(ev) => {
+                    const file = ev.target.files?.[0];
+                    if (!file) return;
+                    const reader = new FileReader();
+                    reader.onload = () => {
+                      if (typeof reader.result === "string") setEditImagemUrl(reader.result);
+                    };
+                    reader.readAsDataURL(file);
+                  }}
+                  className="hidden"
+                />
+              </label>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-tinta-2">Título</label>
+              <input required value={editTitulo} onChange={(e) => setEditTitulo(e.target.value)} className="campo text-xs" />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-tinta-2">Preço (R$)</label>
+                <input value={editPreco} onChange={(e) => setEditPreco(e.target.value)} className="campo text-xs" />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-tinta-2">Cupom</label>
+                <input value={editCupom} onChange={(e) => setEditCupom(e.target.value.toUpperCase())} className="campo font-mono text-xs uppercase" />
+              </div>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-tinta-2">Link da oferta</label>
+              <input required type="url" value={editUrlAfiliado} onChange={(e) => setEditUrlAfiliado(e.target.value)} className="campo font-mono text-xs" />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-tinta-2">URL da imagem</label>
+              <input value={editImagemUrl} onChange={(e) => setEditImagemUrl(e.target.value)} className="campo font-mono text-xs" />
+            </div>
+            <button
+              type="submit"
+              disabled={salvandoEdicao}
+              className="inline-flex h-11 w-full items-center justify-center rounded-[10px] bg-acao text-sm font-semibold text-acao-texto hover:bg-acao-forte disabled:opacity-50"
+            >
+              {salvandoEdicao ? "Salvando..." : "Salvar alterações"}
+            </button>
+          </form>
+        )}
+      </Gaveta>
     </div>
   );
 }

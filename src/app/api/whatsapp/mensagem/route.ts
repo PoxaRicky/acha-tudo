@@ -71,3 +71,27 @@ export async function GET(...args: Parameters<typeof _GET>) {
 export async function POST(...args: Parameters<typeof _POST>) {
   return comContextoUsuario(() => _POST(...args));
 }
+
+async function _PATCH(req: Request) {
+  const body = (await req.json().catch(() => ({}))) as {
+    destino?: string;
+    texto?: string;
+    key?: Record<string, unknown>;
+    instancia?: string;
+  };
+  if (!body.destino || !body.texto?.trim() || !body.key) {
+    return NextResponse.json({ erro: "Informe destino, texto e key." }, { status: 400 });
+  }
+  const r = await fetch(`${WA_URL}/editar`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(10000),
+  });
+  const d = await r.json().catch(() => ({}));
+  return NextResponse.json(d, { status: r.status });
+}
+
+export async function PATCH(...args: Parameters<typeof _PATCH>) {
+  return comContextoUsuario(() => _PATCH(...args));
+}

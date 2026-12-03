@@ -668,7 +668,7 @@ async function conectarInstancia(id = "principal", nome?: string) {
       auth: state,
       logger,
       browser: Browsers.macOS(`pega-oferta-${inst.id}`),
-      markOnlineOnConnect: true,
+      markOnlineOnConnect: false,
       keepAliveIntervalMs: 25_000,
       connectTimeoutMs: 60_000,
       defaultQueryTimeoutMs: 60_000,
@@ -1235,6 +1235,22 @@ const server = http.createServer(async (req, res) => {
       return responder(res, 200, { mensagens });
     }
 
+    if (req.method === "POST" && rota === "/editar") {
+      const body = await lerJson(req);
+      const instParam = String(body.instancia || "").trim() || undefined;
+      const inst = resolverInstanciaParaEnvio(instParam);
+      if (!inst?.sock) return responder(res, 503, { erro: "WhatsApp desconectado." });
+      const jid = String(body.destino || "").trim();
+      const texto = String(body.texto || "").trim();
+      const key = body.key as WAMessageKey | undefined;
+      if (!jid || !texto || !key?.id) return responder(res, 400, { erro: "Informe destino, texto e key." });
+      await inst.sock.sendMessage(jid, { edit: key, text: texto });
+      const lista = ultimosEnviadosPorGrupo.get(jid) || [];
+      const alvo = lista.find((m) => m.id === key.id);
+      if (alvo) alvo.texto = texto;
+      return responder(res, 200, { ok: true });
+    }
+
     if (req.method === "POST" && rota === "/enviar") {
       const body = await lerJson(req);
       const instParam = String(body.instancia || "").trim() || undefined;
@@ -1400,3 +1416,14 @@ setInterval(() => {
     }
   }
 }, 180_000);
+
+
+// Watchdog de reconexao a cada 45s para nunca deixar sessao desconectada sozinha
+setInterval(() => {
+  for (const inst of instancias.values()) {
+    if (inst.estado === "desconectado" && !inst.iniciando && fsSync.existsSync(path.join(inst.sessaoDir, "creds.json"))) {
+      console.log(`[whatsapp:${inst.id}] watchdog reconectando...`);
+      conectarInstancia(inst.id).catch(() => {});
+    }
+  }
+}, 45_000);
