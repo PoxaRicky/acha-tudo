@@ -59,6 +59,8 @@ export default function MarcasPage() {
     url_afiliado: string;
     loja: string;
     convertido: boolean;
+    imagem_url?: string;
+    titulo?: string;
   } | null>(null);
   const [testando, setTestando] = useState(false);
 
@@ -316,7 +318,13 @@ export default function MarcasPage() {
         body: JSON.stringify({ texto: urlTeste.trim() }),
       });
       const data = (await res.json()) as {
-        parseada?: { url_afiliado: string; loja: string; convertido: boolean };
+        parseada?: {
+          url_afiliado: string;
+          loja: string;
+          convertido: boolean;
+          imagem_url?: string;
+          titulo?: string;
+        };
       };
       if (data.parseada) setResultadoTeste(data.parseada);
     } finally {
@@ -620,20 +628,32 @@ export default function MarcasPage() {
         </form>
 
         {resultadoTeste && (
-          <div className="mt-4 rounded-[10px] border border-linha bg-fundo p-3.5 text-xs">
-            <div className="flex items-center justify-between">
-              <span className="font-semibold text-tinta">
-                Link final ({resultadoTeste.loja})
-              </span>
-              <span className={`selo ${resultadoTeste.convertido ? "selo-ok" : "selo-alerta"}`}>
-                {resultadoTeste.convertido
-                  ? "Sua tag aplicada"
-                  : "Link direto (conecte a tag desta loja)"}
-              </span>
+          <div className="mt-4 flex items-start gap-3 rounded-[10px] border border-linha bg-fundo p-3.5 text-xs">
+            {resultadoTeste.imagem_url && (
+              <img
+                src={resultadoTeste.imagem_url}
+                alt={resultadoTeste.titulo || "Foto do produto"}
+                className="h-14 w-14 shrink-0 rounded-[8px] border border-linha bg-superficie object-cover"
+              />
+            )}
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-tinta">
+                  Link final ({resultadoTeste.loja})
+                </span>
+                <span className={`selo ${resultadoTeste.convertido ? "selo-ok" : "selo-alerta"}`}>
+                  {resultadoTeste.convertido
+                    ? "✓ Sua tag de afiliado aplicada"
+                    : "Link direto (conecte a tag desta loja)"}
+                </span>
+              </div>
+              {resultadoTeste.titulo && (
+                <p className="mt-1 truncate font-medium text-tinta">{resultadoTeste.titulo}</p>
+              )}
+              <p className="mt-1.5 break-all font-mono text-[11px] text-tinta-2">
+                {resultadoTeste.url_afiliado}
+              </p>
             </div>
-            <p className="mt-2 break-all font-mono text-[11px] text-tinta-2">
-              {resultadoTeste.url_afiliado}
-            </p>
           </div>
         )}
       </section>

@@ -10,8 +10,11 @@ import {
   Bot,
   Check,
   Clock,
+  Copy,
   ExternalLink,
   GripVertical,
+  Image as ImageIcon,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
@@ -23,6 +26,7 @@ import {
   SlidersHorizontal,
   Trash2,
   Users,
+  X,
 } from "lucide-react";
 
 interface ConfigOperacao {
@@ -157,6 +161,11 @@ export default function FilaPage() {
   const [novaEsteiraNome, setNovaEsteiraNome] = useState("");
   const [novaEsteiraNicho, setNovaEsteiraNicho] = useState("cosmeticos");
   const [novaEsteiraPalavras, setNovaEsteiraPalavras] = useState("");
+  const [esteiraParaExcluir, setEsteiraParaExcluir] = useState<{ jid: string; nome: string; nicho?: string } | null>(null);
+  const [excluindoEsteira, setExcluindoEsteira] = useState(false);
+  const [colunaParaLimpar, setColunaParaLimpar] = useState<{ id: ColunaId; titulo: string; total: number } | null>(null);
+  const [buscandoFotoId, setBuscandoFotoId] = useState<string | null>(null);
+  const [copiadoId, setCopiadoId] = useState<string | null>(null);
   const [reprocessando, setReprocessando] = useState(false);
   const idsEmLimpezaRef = useRef<Set<string>>(new Set());
 
@@ -633,10 +642,53 @@ export default function FilaPage() {
           ...prev,
           [jid]: { jid, nome, nicho, palavras_nicho },
         }));
-        setAviso(`Nicho do grupo "${nome}" salvo!`);
+        setAviso(`Esteira "${nome}" salva!`);
       }
     } finally {
       setSalvandoNicho(false);
+    }
+  }
+
+  async function confirmarExclusaoEsteira() {
+    if (!esteiraParaExcluir || esteiraParaExcluir.jid === "todos") return;
+    setExcluindoEsteira(true);
+    try {
+      const alvo = esteiraParaExcluir;
+      const res = await fetch(`/api/grupos/config?jid=${encodeURIComponent(alvo.jid)}`, {
+        method: "DELETE",
+      });
+      if (res.ok) {
+        setGruposConfig((prev) => {
+          const copia = { ...prev };
+          delete copia[alvo.jid];
+          return copia;
+        });
+        if (grupoEsteiraJid === alvo.jid) {
+          setGrupoEsteiraJid("todos");
+        }
+        setEsteiraParaExcluir(null);
+        setAviso(`Esteira "${alvo.nome}" excluída com sucesso.`);
+      }
+    } finally {
+      setExcluindoEsteira(false);
+    }
+  }
+
+  async function buscarFotoOferta(id: string) {
+    setBuscandoFotoId(id);
+    try {
+      const res = await fetch(`/api/ofertas/${id}/foto`, { method: "POST" });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; imagem_url?: string; erro?: string };
+      if (res.ok && data.imagem_url) {
+        setOfertas((prev) =>
+          prev.map((o) => (o.id === id ? { ...o, imagem_url: data.imagem_url! } : o))
+        );
+        setAviso("Foto do produto recuperada em HD!");
+      } else {
+        setAviso(data.erro || "Não foi possível obter a foto deste link agora.");
+      }
+    } finally {
+      setBuscandoFotoId(null);
     }
   }
 
@@ -1051,35 +1103,105 @@ export default function FilaPage() {
             >
               Geral (Todas)
             </button>
-            {Object.values(gruposConfig).map((gc) => (
-              <button
-                key={gc.jid}
-                type="button"
-                onClick={() => setGrupoEsteiraJid(gc.jid)}
-                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-semibold transition ${
-                  grupoEsteiraJid === gc.jid
-                    ? "bg-fogo text-white"
-                    : "border border-linha-forte bg-superficie text-tinta-2 hover:text-tinta"
-                }`}
-              >
-                <span>{gc.nome || gc.jid}</span>
-                {gc.nicho && gc.nicho !== "geral" && (
-                  <span className="rounded bg-black/15 px-1.5 py-0.5 text-[10px] uppercase">
-                    {gc.nicho}
-                  </span>
-                )}
-              </button>
-            ))}
+            {Object.values(gruposConfig).map((gc) => {
+              const ativa = grupoEsteiraJid === gc.jid;
+              return (
+                <div
+                  key={gc.jid}
+                  className={`inline-flex items-center rounded-full transition ${
+                    ativa
+                      ? "bg-fogo text-white shadow-xs"
+                      : "border border-linha-forte bg-superficie text-tinta-2 hover:text-tinta"
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGrupoEsteiraJid(gc.jid);
+                      if (gruposWa.some((g) => g.jid === gc.jid)) {
+                        setDestinosSelecionados([gc.jid]);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 pl-3 pr-1.5 py-1 font-semibold"
+                  >
+                    <span>{gc.nome || gc.jid}</span>
+                    {gc.nicho && gc.nicho !== "geral" && (
+                      <span className="rounded bg-black/15 px-1.5 py-0.5 text-[10px] uppercase">
+                        {gc.nicho}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNovaEsteiraJid(gc.jid);
+                      setNovaEsteiraNome(gc.nome || "");
+                      setNovaEsteiraNicho(gc.nicho || "geral");
+                      setNovaEsteiraPalavras(gc.palavras_nicho || "");
+                      setNovaEsteiraAberta(true);
+                    }}
+                    title={`Editar esteira "${gc.nome || gc.jid}"`}
+                    className={`grid h-5 w-5 place-items-center rounded-full transition ${
+                      ativa ? "hover:bg-white/20 text-white/90" : "hover:bg-rebaixo text-tinta-3 hover:text-tinta"
+                    }`}
+                  >
+                    <Pencil className="h-2.5 w-2.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEsteiraParaExcluir({
+                        jid: gc.jid,
+                        nome: gc.nome || gc.jid,
+                        nicho: gc.nicho,
+                      })
+                    }
+                    title={`Excluir esteira "${gc.nome || gc.jid}"`}
+                    aria-label={`Excluir esteira ${gc.nome || gc.jid}`}
+                    className={`mr-1 grid h-5 w-5 place-items-center rounded-full transition ${
+                      ativa
+                        ? "hover:bg-white/25 text-white"
+                        : "hover:bg-perigo/15 text-tinta-3 hover:text-perigo"
+                    }`}
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              );
+            })}
           </div>
 
-          <button
-            type="button"
-            onClick={() => setNovaEsteiraAberta((v) => !v)}
-            className="inline-flex h-8 items-center gap-1 rounded-[8px] border border-linha-forte bg-superficie px-3 text-xs font-semibold text-tinta hover:border-fogo hover:text-fogo"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>Nova Esteira / Nicho</span>
-          </button>
+          <div className="flex items-center gap-1.5">
+            {grupoEsteiraJid !== "todos" && gruposConfig[grupoEsteiraJid] && (
+              <button
+                type="button"
+                onClick={() =>
+                  setEsteiraParaExcluir({
+                    jid: grupoEsteiraJid,
+                    nome: gruposConfig[grupoEsteiraJid].nome || grupoEsteiraJid,
+                    nicho: gruposConfig[grupoEsteiraJid].nicho,
+                  })
+                }
+                className="inline-flex h-8 items-center gap-1 rounded-[8px] border border-perigo/35 bg-perigo/10 px-2.5 text-xs font-semibold text-perigo hover:bg-perigo/20"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>Excluir esteira</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setNovaEsteiraJid("");
+                setNovaEsteiraNome("");
+                setNovaEsteiraPalavras("");
+                setNovaEsteiraAberta((v) => !v);
+              }}
+              className="inline-flex h-8 items-center gap-1 rounded-[8px] border border-linha-forte bg-superficie px-3 text-xs font-semibold text-tinta hover:border-fogo hover:text-fogo"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>Nova Esteira / Nicho</span>
+            </button>
+          </div>
         </div>
 
         {novaEsteiraAberta && (
@@ -1236,28 +1358,10 @@ export default function FilaPage() {
                       disabled={
                         ofertas.filter((o) => o.status === col.id).length === 0 || movendoLote !== null
                       }
-                      onClick={async () => {
+                      onClick={() => {
                         const alvosColuna = ofertas.filter((o) => o.status === col.id);
-                        if (
-                          !window.confirm(
-                            `Limpar todas as ${alvosColuna.length} oferta(s) de "${col.titulo}" (incluindo ocultas sem afiliação)?`
-                          )
-                        )
-                          return;
-                        setMovendoLote(`limpar-${col.id}`);
-                        try {
-                          for (const item of alvosColuna) {
-                            await fetch(`/api/ofertas/${item.id}`, {
-                              method: "PATCH",
-                              headers: { "Content-Type": "application/json" },
-                              body: JSON.stringify({ status: "descartada" }),
-                            });
-                          }
-                          setAviso(`Fila "${col.titulo}" limpa (${alvosColuna.length} ofertas).`);
-                          await carregar();
-                        } finally {
-                          setMovendoLote(null);
-                        }
+                        if (alvosColuna.length === 0) return;
+                        setColunaParaLimpar({ id: col.id, titulo: col.titulo, total: alvosColuna.length });
                       }}
                       title={`Limpar apenas ${col.titulo}`}
                       className="grid h-7 w-7 place-items-center rounded-[7px] text-current transition hover:bg-black/25 disabled:cursor-not-allowed disabled:opacity-30"
@@ -1311,9 +1415,16 @@ export default function FilaPage() {
                             className="h-16 w-16 shrink-0 rounded-[10px] border border-linha bg-fundo object-cover"
                           />
                         ) : (
-                          <div className="grid h-16 w-16 shrink-0 place-items-center rounded-[10px] bg-rebaixo px-1 text-center text-[10px] font-bold text-tinta-2">
-                            {o.loja}
-                          </div>
+                          <button
+                            type="button"
+                            disabled={buscandoFotoId === o.id}
+                            onClick={() => buscarFotoOferta(o.id)}
+                            title="Clique para buscar a foto do produto na loja"
+                            className="flex h-16 w-16 shrink-0 flex-col items-center justify-center gap-0.5 rounded-[10px] border border-dashed border-linha-forte bg-rebaixo px-1 text-center text-[9.5px] font-bold text-tinta-2 transition hover:border-fogo hover:text-fogo disabled:opacity-50"
+                          >
+                            <ImageIcon className="h-3.5 w-3.5" />
+                            <span>{buscandoFotoId === o.id ? "Buscando" : "Pegar foto"}</span>
+                          </button>
                         )}
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center justify-between gap-2">
@@ -1332,10 +1443,18 @@ export default function FilaPage() {
                             <div className="flex shrink-0 items-center gap-1">
                               {(() => {
                                 const st = statusAfiliadoOferta(o);
+                                const tagResumo =
+                                  o.loja === "shopee" && afiliados.shopee_id
+                                    ? `Shopee ID: an_${afiliados.shopee_id.replace(/^an_/i, "")}`
+                                    : o.loja === "mercadolivre" && afiliados.mercadolivre_tag
+                                    ? `ML: ${afiliados.mercadolivre_tag}`
+                                    : o.loja === "amazon" && afiliados.amazon_tag
+                                    ? `Amazon: ${afiliados.amazon_tag}`
+                                    : "Link direto da loja com sua tag de afiliado";
                                 if (st === "ok") {
                                   return (
                                     <span
-                                      title="Link direto da loja com sua tag de afiliado"
+                                      title={`${tagResumo} — ${o.url_afiliado || ""}`}
                                       className="rounded bg-ok-suave px-1.5 py-0.5 text-[9.5px] font-bold text-ok"
                                     >
                                       ✓ Afiliado
@@ -1401,6 +1520,35 @@ export default function FilaPage() {
                               <span>Enviar para Fila</span>
                               <ArrowRight className="h-3.5 w-3.5" />
                             </button>
+                            {o.url_afiliado && (
+                              <a
+                                href={o.url_afiliado}
+                                target="_blank"
+                                rel="noreferrer"
+                                title={`Abrir link final de afiliado (${o.url_afiliado})`}
+                                className="grid h-8 w-8 shrink-0 place-items-center rounded-[8px] border border-linha-forte bg-fundo text-tinta-3 transition hover:border-fogo hover:text-fogo"
+                              >
+                                <ExternalLink className="h-3.5 w-3.5" />
+                              </a>
+                            )}
+                            {o.url_afiliado && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  navigator.clipboard?.writeText(o.url_afiliado || "");
+                                  setCopiadoId(o.id);
+                                  setTimeout(() => setCopiadoId(null), 1500);
+                                }}
+                                title="Copiar link de afiliado"
+                                className="grid h-8 w-8 shrink-0 place-items-center rounded-[8px] border border-linha-forte bg-fundo text-tinta-3 transition hover:border-ok hover:text-ok"
+                              >
+                                {copiadoId === o.id ? (
+                                  <Check className="h-3.5 w-3.5 text-ok" />
+                                ) : (
+                                  <Copy className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                            )}
                             <button
                               type="button"
                               disabled={acaoId === o.id}
@@ -1424,29 +1572,56 @@ export default function FilaPage() {
                           </div>
                         )}
                         {col.id === "aprovada" && (
-                          <button
-                            type="button"
-                            disabled={acaoId === o.id}
-                            onClick={() => moverPara(o.id, "enviada")}
-                            className="inline-flex w-full items-center justify-center gap-1.5 rounded-[8px] bg-acao px-2 py-1.5 text-xs font-semibold text-acao-texto transition hover:bg-acao-forte disabled:opacity-50"
-                          >
-                            <Send className="h-3.5 w-3.5 shrink-0" />
-                            <span className="truncate">
-                              {acaoId === o.id ? "Disparando..." : labelDestinoBotao}
-                            </span>
-                          </button>
+                          <div className="flex w-full items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={acaoId === o.id}
+                              onClick={() => moverPara(o.id, "enviada")}
+                              className="inline-flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-[8px] bg-acao px-2 py-1.5 text-xs font-semibold text-acao-texto transition hover:bg-acao-forte disabled:opacity-50"
+                            >
+                              <Send className="h-3.5 w-3.5 shrink-0" />
+                              <span className="truncate">
+                                {acaoId === o.id ? "Disparando..." : labelDestinoBotao}
+                              </span>
+                            </button>
+                            {o.url_afiliado && (
+                              <a
+                                href={o.url_afiliado}
+                                target="_blank"
+                                rel="noreferrer"
+                                title={`Abrir link final de afiliado (${o.url_afiliado})`}
+                                className="grid h-8 w-8 shrink-0 place-items-center rounded-[8px] border border-linha-forte bg-fundo text-tinta-3 transition hover:border-fogo hover:text-fogo"
+                              >
+                                <ExternalLink className="h-3.5 w-3.5" />
+                              </a>
+                            )}
+                          </div>
                         )}
                         {col.id === "enviada" && (
                           <div className="flex w-full items-center justify-between text-[11px] text-tinta-3">
                             <span className="num font-semibold text-tinta-2">{o.cliques} cliques</span>
-                            <Link
-                              href="/vitrine"
-                              target="_blank"
-                              className="inline-flex items-center gap-1 font-semibold text-fogo hover:underline"
-                            >
-                              <span>Vitrine</span>
-                              <ExternalLink className="h-3 w-3" />
-                            </Link>
+                            <div className="flex items-center gap-2.5">
+                              {o.url_afiliado && (
+                                <a
+                                  href={o.url_afiliado}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  title="Testar link de afiliado disparado"
+                                  className="inline-flex items-center gap-1 font-semibold text-tinta-2 hover:text-tinta"
+                                >
+                                  <span>Testar link</span>
+                                  <ExternalLink className="h-3 w-3" />
+                                </a>
+                              )}
+                              <Link
+                                href="/vitrine"
+                                target="_blank"
+                                className="inline-flex items-center gap-1 font-semibold text-fogo hover:underline"
+                              >
+                                <span>Vitrine</span>
+                                <ExternalLink className="h-3 w-3" />
+                              </Link>
+                            </div>
                           </div>
                         )}
                       </div>
@@ -1752,6 +1927,105 @@ export default function FilaPage() {
               <button
                 type="button"
                 onClick={iniciarLimpezaFilas}
+                style={{ backgroundColor: "#dc2626", color: "#ffffff" }}
+                className="inline-flex h-10 items-center gap-2 rounded-[10px] px-4 text-sm font-bold shadow-sm transition hover:opacity-90"
+              >
+                <Trash2 className="h-4 w-4" />
+                <span>Confirmar limpeza</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {esteiraParaExcluir && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <button
+            type="button"
+            aria-label="Fechar confirmação de exclusão de esteira"
+            onClick={() => !excluindoEsteira && setEsteiraParaExcluir(null)}
+            className="absolute inset-0 bg-black/50 backdrop-blur-[2px]"
+          />
+          <div className="relative z-10 w-full max-w-md space-y-4 rounded-[16px] border border-linha bg-superficie p-6 shadow-2xl">
+            <div>
+              <h2 className="font-display text-lg font-bold text-tinta">Excluir esteira</h2>
+              <p className="mt-1 text-xs text-tinta-3">
+                Tem certeza que deseja excluir a esteira <strong>&ldquo;{esteiraParaExcluir.nome}&rdquo;</strong>?
+              </p>
+            </div>
+            <div className="rounded-[12px] border border-linha bg-fundo p-3.5 text-xs text-tinta-2">
+              <p>
+                • As ofertas continuarão salvas na esteira <strong>Geral (Todas)</strong>; apenas o filtro/regra de nicho desta esteira será removido.
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={excluindoEsteira}
+                onClick={() => setEsteiraParaExcluir(null)}
+                className="h-10 rounded-[10px] border border-linha-forte bg-superficie px-4 text-sm font-semibold text-tinta hover:bg-rebaixo disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={excluindoEsteira}
+                onClick={confirmarExclusaoEsteira}
+                style={{ backgroundColor: "#dc2626", color: "#ffffff" }}
+                className="inline-flex h-10 items-center gap-2 rounded-[10px] px-4 text-sm font-bold shadow-sm transition hover:opacity-90 disabled:opacity-50"
+              >
+                <Trash2 className="h-4 w-4" />
+                <span>{excluindoEsteira ? "Excluindo..." : "Confirmar exclusão"}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {colunaParaLimpar && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+          <button
+            type="button"
+            aria-label="Fechar confirmação de limpeza de coluna"
+            onClick={() => setColunaParaLimpar(null)}
+            className="absolute inset-0 bg-black/50 backdrop-blur-[2px]"
+          />
+          <div className="relative z-10 w-full max-w-md space-y-4 rounded-[16px] border border-linha bg-superficie p-6 shadow-2xl">
+            <div>
+              <h2 className="font-display text-lg font-bold text-tinta">
+                Limpar coluna &ldquo;{colunaParaLimpar.titulo}&rdquo;
+              </h2>
+              <p className="mt-1 text-xs text-tinta-3">
+                Deseja remover as <strong>{colunaParaLimpar.total}</strong> oferta(s) de &ldquo;{colunaParaLimpar.titulo}&rdquo;?
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setColunaParaLimpar(null)}
+                className="h-10 rounded-[10px] border border-linha-forte bg-superficie px-4 text-sm font-semibold text-tinta hover:bg-rebaixo"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const alvo = colunaParaLimpar;
+                  setColunaParaLimpar(null);
+                  const ids = ofertas.filter((o) => o.status === alvo.id).map((o) => o.id);
+                  setMovendoLote(`limpar-${alvo.id}`);
+                  try {
+                    await fetch("/api/ofertas/limpar", {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ ids }),
+                    });
+                    setAviso(`Coluna "${alvo.titulo}" limpa (${ids.length} ofertas).`);
+                    await carregar();
+                  } finally {
+                    setMovendoLote(null);
+                  }
+                }}
                 style={{ backgroundColor: "#dc2626", color: "#ffffff" }}
                 className="inline-flex h-10 items-center gap-2 rounded-[10px] px-4 text-sm font-bold shadow-sm transition hover:opacity-90"
               >

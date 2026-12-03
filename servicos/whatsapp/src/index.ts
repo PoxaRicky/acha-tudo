@@ -1307,7 +1307,9 @@ const server = http.createServer(async (req, res) => {
             if (
               imgRes.ok &&
               !ct.includes("text/html") &&
-              (ct.startsWith("image/") || /\.(jpg|jpeg|png|webp|gif)(\?|$)/i.test(candUrl))
+              (ct.startsWith("image/") ||
+                /\.(jpg|jpeg|png|webp|gif)(\?|$)/i.test(candUrl) ||
+                /susercontent\.com\/file\//i.test(candUrl))
             ) {
               const rawBuf = Buffer.from(await imgRes.arrayBuffer());
               if (rawBuf.length > 500) {

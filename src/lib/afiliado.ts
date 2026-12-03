@@ -445,20 +445,23 @@ export function converterLinkAfiliado(
         return { urlAfiliado: u.toString(), loja, convertido: false };
       }
       if (shp) {
+        const shpNorm = shp.replace(/^an_/i, "");
         const mShopee =
           urlExpandida.match(/-i\.(\d+)\.(\d+)/) ||
           urlExpandida.match(/\/(?:product|opaanlp)\/(\d+)\/(\d+)/);
         if (mShopee) {
           return {
             urlAfiliado: `https://shopee.com.br/product/${mShopee[1]}/${mShopee[2]}?utm_source=${encodeURIComponent(
-              `an_${shp}`
-            )}&utm_medium=affiliates`,
+              `an_${shpNorm}`
+            )}&utm_medium=affiliates&mmp_pid=${encodeURIComponent(`an_${shpNorm}`)}&utm_campaign=id_achatudo`,
             loja,
             convertido: true,
           };
         }
-        u.searchParams.set("utm_source", `an_${shp}`);
+        u.searchParams.set("utm_source", `an_${shpNorm}`);
         u.searchParams.set("utm_medium", "affiliates");
+        u.searchParams.set("mmp_pid", `an_${shpNorm}`);
+        u.searchParams.set("utm_campaign", "id_achatudo");
         return { urlAfiliado: u.toString(), loja, convertido: true };
       }
     }

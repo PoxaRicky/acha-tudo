@@ -24,7 +24,7 @@ function parseNumeroPreco(raw: string): number {
 export function otimizarImagemProduto(rawUrl: string): string {
   if (!rawUrl) return "";
   const limpa = rawUrl.trim();
-  if (limpa.startsWith("data:image/")) return limpa;
+  if (limpa.startsWith("data:image/") || limpa.startsWith("/api/midia/")) return limpa;
   const httpLimpa = limpa.replace(/&amp;/g, "&").replace(/\{sanitized_title\}/gi, "");
   if (!/^https?:\/\//i.test(httpLimpa)) return "";
 
@@ -62,18 +62,38 @@ export async function extrairMetadadosUrl(urlStr: string): Promise<MetadadosProd
     return { imagemUrl: "", tituloPagina: "", precoAtual: 0, precoAntigo: 0 };
   }
   const limpaLookup = urlStr.split("?")[0]!;
-  const imgCache = obterImagemCacheadaUrl(urlStr) || obterImagemCacheadaUrl(limpaLookup);
+  let imgCache = obterImagemCacheadaUrl(urlStr) || obterImagemCacheadaUrl(limpaLookup);
+
+  // Na Shopee, URLs de afiliado opaanlp trazem ?image_ids=sg-11134201-... e devem ser consultadas em /product/<shop>/<item>
+  let urlFetch = urlStr;
+  if (/shopee\.com\.br/i.test(urlStr)) {
+    try {
+      const uShp = new URL(urlStr);
+      const imgIdParam = (uShp.searchParams.get("image_ids") || "").split(",")[0]?.trim();
+      if (imgIdParam && !imgCache) {
+        imgCache = `https://down-br.img.susercontent.com/file/${imgIdParam}`;
+      }
+    } catch {
+      /* segue */
+    }
+    const mShp =
+      urlStr.match(/-i\.(\d+)\.(\d+)/) ||
+      urlStr.match(/\/(?:product|opaanlp)\/(\d+)\/(\d+)/);
+    if (mShp) {
+      urlFetch = `https://shopee.com.br/product/${mShp[1]}/${mShp[2]}`;
+    }
+  }
 
   try {
-    const ehMercadoLivre = /mercadoli(?:vre|bre)\.com/i.test(urlStr);
+    const usaWhatsAppUa = /mercadoli(?:vre|bre)\.com|shopee\.com\.br/i.test(urlFetch);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 6000);
-    const res = await fetch(urlStr, {
+    const res = await fetch(urlFetch, {
       redirect: "follow",
       signal: controller.signal,
       headers: {
-        // Mercado Livre libera og:image e og:title reais sem tela de verificacao para o User-Agent de preview do WhatsApp
-        "User-Agent": ehMercadoLivre
+        // Mercado Livre e Shopee liberam og:image e og:title reais sem bloqueio para o User-Agent de preview do WhatsApp
+        "User-Agent": usaWhatsAppUa
           ? "WhatsApp/2.24.12.78 A"
           : "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         Accept: "text/html,application/xhtml+xml",
