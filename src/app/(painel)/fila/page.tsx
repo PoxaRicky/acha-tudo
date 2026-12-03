@@ -14,6 +14,7 @@ import {
   ExternalLink,
   GripVertical,
   Image as ImageIcon,
+  MessageSquarePlus,
   Pencil,
   Play,
   Plus,
@@ -166,6 +167,18 @@ export default function FilaPage() {
   const [colunaParaLimpar, setColunaParaLimpar] = useState<{ id: ColunaId; titulo: string; total: number } | null>(null);
   const [buscandoFotoId, setBuscandoFotoId] = useState<string | null>(null);
   const [copiadoId, setCopiadoId] = useState<string | null>(null);
+  const [gavetaMensagem, setGavetaMensagem] = useState(false);
+  const [msgTexto, setMsgTexto] = useState("");
+  const [msgImagemUrl, setMsgImagemUrl] = useState("");
+  const [enviandoMsg, setEnviandoMsg] = useState(false);
+  const [ultimosEnviados, setUltimosEnviados] = useState<
+    Array<{ id: string; key: Record<string, unknown>; jid: string; texto: string; tem_imagem: boolean; enviado_em: string }>
+  >([]);
+  const [respondendoPost, setRespondendoPost] = useState<{
+    id: string;
+    key: Record<string, unknown>;
+    texto: string;
+  } | null>(null);
   const [reprocessando, setReprocessando] = useState(false);
   const idsEmLimpezaRef = useRef<Set<string>>(new Set());
 
@@ -674,6 +687,53 @@ export default function FilaPage() {
     }
   }
 
+  async function carregarUltimosEnviados(jidAlvo?: string) {
+    const jid = jidAlvo || destinosSelecionados[0] || "";
+    const res = await fetch(`/api/whatsapp/mensagem${jid ? `?jid=${encodeURIComponent(jid)}` : ""}`).catch(() => null);
+    if (res?.ok) {
+      const d = (await res.json()) as {
+        mensagens?: Array<{ id: string; key: Record<string, unknown>; jid: string; texto: string; tem_imagem: boolean; enviado_em: string }>;
+      };
+      setUltimosEnviados((d.mensagens || []).slice(0, 5));
+    }
+  }
+
+  async function enviarMensagemGrupo(e: React.FormEvent) {
+    e.preventDefault();
+    const alvos = destinosSelecionados.length > 0 ? destinosSelecionados : gruposWa.slice(0, 1).map((g) => g.jid);
+    if (alvos.length === 0 || !msgTexto.trim()) return;
+    setEnviandoMsg(true);
+    try {
+      const res = await fetch("/api/whatsapp/mensagem", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          destinos: alvos,
+          texto: msgTexto.trim(),
+          imagem_url: msgImagemUrl.trim() || undefined,
+          instancia: instanciaAtiva || undefined,
+          ...(respondendoPost ? { responder_key: respondendoPost.key, responder_texto: respondendoPost.texto } : {}),
+        }),
+      });
+      const d = (await res.json().catch(() => ({}))) as { ok?: boolean; enviados?: number };
+      if (d.ok) {
+        setAviso(
+          respondendoPost
+            ? `Correção enviada respondendo o post em ${d.enviados} grupo(s)!`
+            : `Mensagem enviada para ${d.enviados} grupo(s)!`
+        );
+        setMsgTexto("");
+        setMsgImagemUrl("");
+        setRespondendoPost(null);
+        await carregarUltimosEnviados(alvos[0]);
+      } else {
+        setAviso("Não foi possível enviar a mensagem. Verifique se o WhatsApp está conectado.");
+      }
+    } finally {
+      setEnviandoMsg(false);
+    }
+  }
+
   async function buscarFotoOferta(id: string) {
     setBuscandoFotoId(id);
     try {
@@ -1015,6 +1075,19 @@ export default function FilaPage() {
                   </option>
                 ))}
               </select>
+            )}
+            {waConectado && (
+              <button
+                type="button"
+                onClick={() => {
+                  setGavetaMensagem(true);
+                  carregarUltimosEnviados();
+                }}
+                className="inline-flex h-8 items-center gap-1.5 rounded-[8px] border border-fogo/40 bg-fogo/10 px-3 text-xs font-semibold text-fogo hover:bg-fogo/20"
+              >
+                <MessageSquarePlus className="h-3.5 w-3.5" />
+                <span>Mensagem / Corrigir post</span>
+              </button>
             )}
             <Link
               href="/marcas#modelo-mensagem"
@@ -1882,6 +1955,129 @@ export default function FilaPage() {
                 </div>
               );
             })}
+          </div>
+        </div>
+      </Gaveta>
+
+      {/* GAVETA: MENSAGEM AVULSA NO GRUPO + 5 ULTIMAS ENVIADAS PARA RESPONDER/CORRIGIR */}
+      <Gaveta
+        aberta={gavetaMensagem}
+        onFechar={() => setGavetaMensagem(false)}
+        titulo="Mensagem & Correção no Grupo"
+        subtitulo="Envie uma mensagem direta ou responda um dos últimos 5 posts para corrigir link, imagem ou texto."
+      >
+        <div className="space-y-5">
+          <form onSubmit={enviarMensagemGrupo} className="space-y-3">
+            <div className="rounded-[10px] border border-linha bg-fundo px-3 py-2 text-xs text-tinta-2">
+              <strong>Destino:</strong>{" "}
+              {destinosSelecionados.length > 0
+                ? `${destinosSelecionados.length} grupo(s) selecionado(s)`
+                : gruposWa[0]?.nome || "Selecione um grupo na Esteira"}
+            </div>
+
+            {respondendoPost && (
+              <div className="flex items-start justify-between gap-2 rounded-[10px] border border-fogo/40 bg-fogo/10 p-3 text-xs">
+                <div className="min-w-0">
+                  <p className="font-bold text-fogo">Respondendo ao post:</p>
+                  <p className="mt-0.5 line-clamp-2 text-tinta-2">{respondendoPost.texto}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRespondendoPost(null)}
+                  className="shrink-0 rounded p-1 text-tinta-3 hover:text-tinta"
+                  title="Cancelar resposta"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-tinta-2">
+                Texto da mensagem {respondendoPost ? "(correção)" : ""}
+              </label>
+              <textarea
+                rows={4}
+                required
+                value={msgTexto}
+                onChange={(e) => setMsgTexto(e.target.value)}
+                placeholder="Ex.: ⚠️ Correção do link correto: https://..."
+                className="campo text-xs"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-tinta-2">
+                URL da imagem (opcional)
+              </label>
+              <input
+                type="url"
+                value={msgImagemUrl}
+                onChange={(e) => setMsgImagemUrl(e.target.value)}
+                placeholder="https://... (deixe vazio para enviar só texto)"
+                className="campo text-xs"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={enviandoMsg || !msgTexto.trim()}
+              className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-[10px] bg-acao text-sm font-semibold text-acao-texto hover:bg-acao-forte disabled:opacity-50"
+            >
+              <Send className="h-4 w-4" />
+              <span>
+                {enviandoMsg
+                  ? "Enviando..."
+                  : respondendoPost
+                  ? "Enviar resposta corrigida"
+                  : "Enviar mensagem no grupo"}
+              </span>
+            </button>
+          </form>
+
+          <div className="border-t border-linha pt-4">
+            <div className="mb-2.5 flex items-center justify-between">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-tinta">
+                Últimas 5 enviadas
+              </h3>
+              <button
+                type="button"
+                onClick={() => carregarUltimosEnviados()}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-fogo hover:underline"
+              >
+                <RefreshCw className="h-3 w-3" />
+                <span>Atualizar</span>
+              </button>
+            </div>
+
+            {ultimosEnviados.length === 0 ? (
+              <p className="rounded-[10px] border border-linha bg-fundo p-3 text-xs text-tinta-3">
+                Nenhuma mensagem enviada nesta sessão ainda. Assim que disparar, as 5 últimas aparecerão aqui.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {ultimosEnviados.map((m) => (
+                  <div key={m.id} className="rounded-[10px] border border-linha bg-fundo p-3 text-xs">
+                    <div className="flex items-center justify-between gap-2 text-[10.5px] text-tinta-3">
+                      <span>{fmtHora(m.enviado_em)} {m.tem_imagem ? "· com foto" : ""}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRespondendoPost({ id: m.id, key: m.key, texto: m.texto });
+                          if (!msgTexto.trim()) {
+                            setMsgTexto("⚠️ Correção: ");
+                          }
+                        }}
+                        className="font-bold text-fogo hover:underline"
+                      >
+                        Responder / Corrigir
+                      </button>
+                    </div>
+                    <p className="mt-1 line-clamp-3 whitespace-pre-line text-tinta-2">{m.texto}</p>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </Gaveta>

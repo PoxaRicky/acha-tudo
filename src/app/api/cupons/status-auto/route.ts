@@ -1,6 +1,7 @@
 import { comContextoUsuario } from "@/lib/auth";
 import { NextResponse } from "next/server";
 import { getDbV3, type Cupom } from "@/lib/db-v3";
+import { notificarCupomExpiradoNosGrupos } from "@/lib/cupom-expirado";
 
 export const dynamic = "force-dynamic";
 
@@ -30,6 +31,9 @@ async function _POST(req: Request) {
       .get(matchCod) as unknown as Cupom | undefined;
     if (row) {
       db.prepare("UPDATE cupons SET status = ? WHERE id = ?").run(status, row.id);
+      if (status === "expirado" && row.status !== "expirado") {
+        notificarCupomExpiradoNosGrupos(row.codigo, row.loja).catch(() => {});
+      }
       return NextResponse.json({ ok: true, atualizado: row.codigo, status });
     }
   }
@@ -51,6 +55,9 @@ async function _POST(req: Request) {
 
   if (recente) {
     db.prepare("UPDATE cupons SET status = ? WHERE id = ?").run(status, recente.id);
+    if (status === "expirado" && recente.status !== "expirado") {
+      notificarCupomExpiradoNosGrupos(recente.codigo, recente.loja).catch(() => {});
+    }
     return NextResponse.json({ ok: true, atualizado: recente.codigo, status });
   }
 

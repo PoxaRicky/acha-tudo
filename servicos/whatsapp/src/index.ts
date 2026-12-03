@@ -100,6 +100,23 @@ const gruposRawMetadata = new Map<string, GroupMetadata>();
 const mensagensBrutasCache = new Map<string, Record<string, unknown>>();
 const ultimasChavesGrupo = new Map<string, { key: WAMessageKey; timestampMs: number }>();
 
+interface EnvioRecente {
+  id: string;
+  key: WAMessageKey;
+  jid: string;
+  texto: string;
+  tem_imagem: boolean;
+  enviado_em: string;
+}
+const ultimosEnviadosPorGrupo = new Map<string, EnvioRecente[]>();
+
+function registrarEnvioRecente(jid: string, entry: EnvioRecente) {
+  const lista = ultimosEnviadosPorGrupo.get(jid) || [];
+  lista.unshift(entry);
+  if (lista.length > 5) lista.length = 5;
+  ultimosEnviadosPorGrupo.set(jid, lista);
+}
+
 function salvarMensagemBrutaCache(id: string | null | undefined, msg: Record<string, unknown> | null | undefined) {
   if (!id || !msg) return;
   mensagensBrutasCache.set(id, msg);
@@ -1210,6 +1227,14 @@ const server = http.createServer(async (req, res) => {
       return responder(res, 200, { ok: true, processadas });
     }
 
+    if (req.method === "GET" && rota === "/enviados") {
+      const jidParam = (urlObj.searchParams.get("jid") || "").trim();
+      const mensagens = jidParam
+        ? ultimosEnviadosPorGrupo.get(jidParam) || []
+        : Array.from(ultimosEnviadosPorGrupo.values()).flat().slice(0, 5);
+      return responder(res, 200, { mensagens });
+    }
+
     if (req.method === "POST" && rota === "/enviar") {
       const body = await lerJson(req);
       const instParam = String(body.instancia || "").trim() || undefined;
@@ -1221,6 +1246,9 @@ const server = http.createServer(async (req, res) => {
       const texto = String(body.texto || "").trim();
       const imagemUrl = String(body.imagem_url || "").trim();
       const imagemBase64 = String(body.imagem_base64 || "").trim();
+      const responderKey = body.responder_key as WAMessageKey | undefined;
+      const responderTexto = String(body.responder_texto || "").trim();
+      const sendOpts = responderKey && responderKey.id ? { quoted: { key: responderKey, message: { conversation: responderTexto || "Postagem anterior" } } } : undefined;
       if (!destinoRaw || !texto) {
         return responder(res, 400, { erro: "Informe destino e texto." });
       }
@@ -1252,7 +1280,7 @@ const server = http.createServer(async (req, res) => {
                   width: norm.width,
                   height: norm.height,
                   jpegThumbnail: norm.jpegThumbnail,
-                });
+                }, sendOpts);
               }
             }
           }
@@ -1273,7 +1301,7 @@ const server = http.createServer(async (req, res) => {
                 width: norm.width,
                 height: norm.height,
                 jpegThumbnail: norm.jpegThumbnail,
-              });
+              }, sendOpts);
             }
           }
         } catch {
@@ -1322,7 +1350,7 @@ const server = http.createServer(async (req, res) => {
                     width: norm.width,
                     height: norm.height,
                     jpegThumbnail: norm.jpegThumbnail,
-                  });
+                  }, sendOpts);
                   break;
                 }
               }
@@ -1333,9 +1361,12 @@ const server = http.createServer(async (req, res) => {
         }
       }
       if (!sent) {
-        sent = await inst.sock.sendMessage(jid, { text: texto });
+        sent = await inst.sock.sendMessage(jid, { text: texto }, sendOpts);
       }
-      if (sent?.key?.id) enviadosIds.add(sent.key.id);
+      if (sent?.key?.id) {
+        enviadosIds.add(sent.key.id);
+        registrarEnvioRecente(jid, { id: sent.key.id, key: sent.key, jid, texto, tem_imagem: Boolean(imgLimpa || dataImgRaw), enviado_em: new Date().toISOString() });
+      }
       return responder(res, 200, { ok: true, id: sent?.key?.id || null, instancia: inst.id });
     }
 

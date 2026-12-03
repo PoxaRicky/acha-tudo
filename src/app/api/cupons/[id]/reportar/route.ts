@@ -1,6 +1,7 @@
 import { comContextoUsuario } from "@/lib/auth";
 import { NextResponse } from "next/server";
 import { getDbV3, type Cupom } from "@/lib/db-v3";
+import { notificarCupomExpiradoNosGrupos } from "@/lib/cupom-expirado";
 
 async function _POST(
   _req: Request,
@@ -19,6 +20,10 @@ async function _POST(
     novoStatus,
     id
   );
+
+  if (novoStatus === "expirado" && cupom.status !== "expirado") {
+    notificarCupomExpiradoNosGrupos(cupom.codigo, cupom.loja).catch(() => {});
+  }
 
   const atualizado = db.prepare("SELECT * FROM cupons WHERE id = ?").get(id);
   return NextResponse.json({ cupom: atualizado });
