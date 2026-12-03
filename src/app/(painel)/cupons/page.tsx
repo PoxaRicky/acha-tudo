@@ -188,8 +188,17 @@ export default function CuponsPage() {
         validade: c.validade,
       })
     );
-    const admins = gruposWa.filter((g) => g.souAdmin).map((g) => g.jid);
-    setDestinosSel(admins.length > 0 ? admins : []);
+    // Pre-seleciona apenas o grupo cadastrado nas Conexoes (se houver); o usuario marca outros se quiser
+    fetch("/api/conexoes")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { conexoes?: Array<{ ativa: number; destino?: string; tipo?: string }> } | null) => {
+        const ativos = (d?.conexoes || [])
+          .filter((cx) => cx.ativa && cx.destino && cx.tipo?.startsWith("whatsapp"))
+          .map((cx) => String(cx.destino).trim())
+          .filter(Boolean);
+        setDestinosSel(ativos.length > 0 ? [ativos[0]] : []);
+      })
+      .catch(() => setDestinosSel([]));
   }
 
   function handleUploadFundo(e: React.ChangeEvent<HTMLInputElement>) {

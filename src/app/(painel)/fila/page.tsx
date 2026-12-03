@@ -55,9 +55,11 @@ interface OfertaEsteira {
   titulo: string;
   loja: string;
   preco: number;
+  preco_antigo?: number | null;
   desconto_pct: number | null;
   cupom: string;
   imagem_url: string;
+  url_original?: string;
   url_afiliado?: string;
   origem_label?: string;
   status: "nova" | "aprovada" | "enviada" | "descartada";
@@ -179,6 +181,14 @@ export default function FilaPage() {
     key: Record<string, unknown>;
     texto: string;
   } | null>(null);
+  const [editandoOferta, setEditandoOferta] = useState<OfertaEsteira | null>(null);
+  const [editTitulo, setEditTitulo] = useState("");
+  const [editPreco, setEditPreco] = useState("");
+  const [editPrecoAntigo, setEditPrecoAntigo] = useState("");
+  const [editCupom, setEditCupom] = useState("");
+  const [editUrlAfiliado, setEditUrlAfiliado] = useState("");
+  const [editImagemUrl, setEditImagemUrl] = useState("");
+  const [salvandoEdicao, setSalvandoEdicao] = useState(false);
   const [reprocessando, setReprocessando] = useState(false);
   const idsEmLimpezaRef = useRef<Set<string>>(new Set());
 
@@ -731,6 +741,66 @@ export default function FilaPage() {
       }
     } finally {
       setEnviandoMsg(false);
+    }
+  }
+
+  function abrirEdicaoOferta(o: OfertaEsteira) {
+    setEditandoOferta(o);
+    setEditTitulo(o.titulo || "");
+    setEditPreco(o.preco > 0 ? String(o.preco) : "");
+    setEditPrecoAntigo(o.preco_antigo && o.preco_antigo > 0 ? String(o.preco_antigo) : "");
+    setEditCupom(o.cupom || "");
+    setEditUrlAfiliado(o.url_afiliado || o.url_original || "");
+    setEditImagemUrl(o.imagem_url || "");
+  }
+
+  function handleUploadFotoOferta(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") setEditImagemUrl(reader.result);
+    };
+    reader.readAsDataURL(file);
+  }
+
+  async function salvarEdicaoOferta(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editandoOferta) return;
+    setSalvandoEdicao(true);
+    try {
+      const precoNum = Number(editPreco.replace(",", ".")) || 0;
+      const antigoNum = Number(editPrecoAntigo.replace(",", ".")) || 0;
+      const descPct =
+        antigoNum > precoNum && precoNum > 0
+          ? Math.round(((antigoNum - precoNum) / antigoNum) * 100)
+          : editandoOferta.desconto_pct ?? null;
+
+      const res = await fetch(`/api/ofertas/${editandoOferta.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          titulo: editTitulo.trim(),
+          preco: precoNum,
+          preco_antigo: antigoNum > 0 ? antigoNum : null,
+          desconto_pct: descPct,
+          cupom: editCupom.trim().toUpperCase(),
+          url_afiliado: editUrlAfiliado.trim(),
+          imagem_url: editImagemUrl.trim(),
+        }),
+      });
+      if (res.ok) {
+        const d = (await res.json()) as { oferta?: OfertaEsteira };
+        if (d.oferta) {
+          setOfertas((prev) =>
+            prev.map((x) => (x.id === editandoOferta.id ? { ...x, ...d.oferta } : x))
+          );
+        }
+        setEditandoOferta(null);
+        setAviso("Oferta atualizada e sincronizada na Esteira!");
+      }
+    } finally {
+      setSalvandoEdicao(false);
     }
   }
 
@@ -1593,6 +1663,24 @@ export default function FilaPage() {
                               <span>Enviar para Fila</span>
                               <ArrowRight className="h-3.5 w-3.5" />
                             </button>
+                            <button
+                              type="button"
+                              onClick={() => abrirEdicaoOferta(o)}
+                              title="Editar oferta (título, foto, link, cupom)"
+                              aria-label="Editar oferta"
+                              className="grid h-8 w-8 shrink-0 place-items-center rounded-[8px] border border-linha-forte bg-fundo text-tinta-3 transition hover:border-fogo hover:text-fogo"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => abrirEdicaoOferta(o)}
+                              title="Editar oferta (título, foto, link, cupom)"
+                              aria-label="Editar oferta"
+                              className="grid h-8 w-8 shrink-0 place-items-center rounded-[8px] border border-linha-forte bg-fundo text-tinta-3 transition hover:border-fogo hover:text-fogo"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
                             {o.url_afiliado && (
                               <a
                                 href={o.url_afiliado}
@@ -1604,6 +1692,15 @@ export default function FilaPage() {
                                 <ExternalLink className="h-3.5 w-3.5" />
                               </a>
                             )}
+                            <button
+                              type="button"
+                              onClick={() => abrirEdicaoOferta(o)}
+                              title="Editar oferta (título, foto, link, cupom)"
+                              aria-label="Editar oferta"
+                              className="grid h-8 w-8 shrink-0 place-items-center rounded-[8px] border border-linha-forte bg-fundo text-tinta-3 transition hover:border-fogo hover:text-fogo"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
                             {o.url_afiliado && (
                               <button
                                 type="button"
@@ -1657,6 +1754,24 @@ export default function FilaPage() {
                                 {acaoId === o.id ? "Disparando..." : labelDestinoBotao}
                               </span>
                             </button>
+                            <button
+                              type="button"
+                              onClick={() => abrirEdicaoOferta(o)}
+                              title="Editar oferta (título, foto, link, cupom)"
+                              aria-label="Editar oferta"
+                              className="grid h-8 w-8 shrink-0 place-items-center rounded-[8px] border border-linha-forte bg-fundo text-tinta-3 transition hover:border-fogo hover:text-fogo"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => abrirEdicaoOferta(o)}
+                              title="Editar oferta (título, foto, link, cupom)"
+                              aria-label="Editar oferta"
+                              className="grid h-8 w-8 shrink-0 place-items-center rounded-[8px] border border-linha-forte bg-fundo text-tinta-3 transition hover:border-fogo hover:text-fogo"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
                             {o.url_afiliado && (
                               <a
                                 href={o.url_afiliado}
@@ -1674,7 +1789,16 @@ export default function FilaPage() {
                           <div className="flex w-full items-center justify-between text-[11px] text-tinta-3">
                             <span className="num font-semibold text-tinta-2">{o.cliques} cliques</span>
                             <div className="flex items-center gap-2.5">
-                              {o.url_afiliado && (
+                              <button
+                              type="button"
+                              onClick={() => abrirEdicaoOferta(o)}
+                              title="Editar oferta (título, foto, link, cupom)"
+                              aria-label="Editar oferta"
+                              className="grid h-8 w-8 shrink-0 place-items-center rounded-[8px] border border-linha-forte bg-fundo text-tinta-3 transition hover:border-fogo hover:text-fogo"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                            {o.url_afiliado && (
                                 <a
                                   href={o.url_afiliado}
                                   target="_blank"
@@ -1957,6 +2081,116 @@ export default function FilaPage() {
             })}
           </div>
         </div>
+      </Gaveta>
+
+      {/* GAVETA: EDITAR OFERTA ANTES DE PUBLICAR (SINCRONIZADA NA ESTEIRA) */}
+      <Gaveta
+        aberta={Boolean(editandoOferta)}
+        onFechar={() => setEditandoOferta(null)}
+        titulo="Editar oferta antes de publicar"
+        subtitulo="Tudo já vem preenchido — altere título, preços, cupom, link ou envie uma nova foto."
+      >
+        {editandoOferta && (
+          <form onSubmit={salvarEdicaoOferta} className="space-y-4">
+            <div className="flex items-center gap-3 rounded-[12px] border border-linha bg-fundo p-3">
+              {editImagemUrl ? (
+                <img
+                  src={editImagemUrl}
+                  alt={editTitulo}
+                  className="h-16 w-16 shrink-0 rounded-[10px] border border-linha bg-superficie object-cover"
+                />
+              ) : (
+                <div className="grid h-16 w-16 shrink-0 place-items-center rounded-[10px] bg-rebaixo text-[10px] font-bold text-tinta-3">
+                  Sem foto
+                </div>
+              )}
+              <div className="min-w-0 flex-1 space-y-1.5">
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-[8px] border border-linha-forte bg-superficie px-3 py-1.5 text-xs font-semibold text-tinta hover:border-fogo hover:text-fogo">
+                  <ImageIcon className="h-3.5 w-3.5" />
+                  <span>Enviar foto do PC</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleUploadFotoOferta}
+                    className="hidden"
+                  />
+                </label>
+                <p className="text-[11px] text-tinta-3">Ou cole a URL da imagem abaixo.</p>
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-tinta-2">Título do produto</label>
+              <input
+                required
+                value={editTitulo}
+                onChange={(e) => setEditTitulo(e.target.value)}
+                className="campo text-xs"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-tinta-2">Preço atual (R$)</label>
+                <input
+                  value={editPreco}
+                  onChange={(e) => setEditPreco(e.target.value)}
+                  placeholder="99.90"
+                  className="campo text-xs"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-tinta-2">Preço antigo (opcional)</label>
+                <input
+                  value={editPrecoAntigo}
+                  onChange={(e) => setEditPrecoAntigo(e.target.value)}
+                  placeholder="149.90"
+                  className="campo text-xs"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-tinta-2">Cupom (opcional)</label>
+              <input
+                value={editCupom}
+                onChange={(e) => setEditCupom(e.target.value.toUpperCase())}
+                placeholder="EX: PROMO10"
+                className="campo font-mono text-xs uppercase"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-tinta-2">Link da oferta (afiliado)</label>
+              <input
+                required
+                type="url"
+                value={editUrlAfiliado}
+                onChange={(e) => setEditUrlAfiliado(e.target.value)}
+                className="campo font-mono text-xs"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-tinta-2">URL da imagem</label>
+              <input
+                value={editImagemUrl}
+                onChange={(e) => setEditImagemUrl(e.target.value)}
+                placeholder="https://..."
+                className="campo font-mono text-xs"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={salvandoEdicao}
+              className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-[10px] bg-acao text-sm font-semibold text-acao-texto hover:bg-acao-forte disabled:opacity-50"
+            >
+              <Save className="h-4 w-4" />
+              <span>{salvandoEdicao ? "Salvando..." : "Salvar alterações na Esteira"}</span>
+            </button>
+          </form>
+        )}
       </Gaveta>
 
       {/* GAVETA: MENSAGEM AVULSA NO GRUPO + 5 ULTIMAS ENVIADAS PARA RESPONDER/CORRIGIR */}

@@ -553,7 +553,7 @@ export function Sidebar({
           <>
           <div className="flex flex-col">
             <span className="text-[10.5px] font-bold uppercase tracking-[0.06em] text-tinta-3">
-              Criado por Henrique Campos
+              Criado por Henrique Campos &amp; Antigravity
             </span>
             <span className="text-[10px] text-tinta-3/80">Atalho menu: Ctrl+B</span>
           </div>
