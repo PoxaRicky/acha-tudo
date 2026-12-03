@@ -635,7 +635,7 @@ async function conectarInstancia(id = "principal", nome?: string) {
       connectTimeoutMs: 60_000,
       defaultQueryTimeoutMs: 60_000,
       retryRequestDelayMs: 2_000,
-      syncFullHistory: true,
+      syncFullHistory: false,
       shouldSyncHistoryMessage: () => true,
       cachedGroupMetadata: async (jid) => gruposRawMetadata.get(jid),
       getMessage: async (key) => (key.id ? (mensagensBrutasCache.get(key.id) as never) : undefined),

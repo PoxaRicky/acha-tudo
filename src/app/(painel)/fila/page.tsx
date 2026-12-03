@@ -13,6 +13,7 @@ import {
   ExternalLink,
   GripVertical,
   Play,
+  Plus,
   RefreshCw,
   RotateCcw,
   Save,
@@ -151,6 +152,11 @@ export default function FilaPage() {
     Record<string, { jid: string; nome: string; nicho: string; palavras_nicho: string }>
   >({});
   const [salvandoNicho, setSalvandoNicho] = useState(false);
+  const [novaEsteiraAberta, setNovaEsteiraAberta] = useState(false);
+  const [novaEsteiraJid, setNovaEsteiraJid] = useState("");
+  const [novaEsteiraNome, setNovaEsteiraNome] = useState("");
+  const [novaEsteiraNicho, setNovaEsteiraNicho] = useState("cosmeticos");
+  const [novaEsteiraPalavras, setNovaEsteiraPalavras] = useState("");
   const [reprocessando, setReprocessando] = useState(false);
   const idsEmLimpezaRef = useRef<Set<string>>(new Set());
 
@@ -1511,7 +1517,132 @@ export default function FilaPage() {
 
           <div className="flex items-center justify-between text-xs text-tinta-3">
             <span>{destinosSelecionados.length} selecionado(s)</span>
-            {destinosSelecionados.length > 0 && (
+            {/* ESTEIRAS POR GRUPO & NICHO (SEMPRE VISIVEL) */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border border-linha bg-fundo/60 px-3 py-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 font-bold text-tinta">Esteiras:</span>
+            <button
+              type="button"
+              onClick={() => setGrupoEsteiraJid("todos")}
+              className={`rounded-full px-3 py-1 font-semibold transition ${
+                grupoEsteiraJid === "todos"
+                  ? "bg-acao text-acao-texto"
+                  : "border border-linha-forte bg-superficie text-tinta-2 hover:text-tinta"
+              }`}
+            >
+              Geral (Todas)
+            </button>
+            {Object.values(gruposConfig).map((gc) => (
+              <button
+                key={gc.jid}
+                type="button"
+                onClick={() => setGrupoEsteiraJid(gc.jid)}
+                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-semibold transition ${
+                  grupoEsteiraJid === gc.jid
+                    ? "bg-fogo text-white"
+                    : "border border-linha-forte bg-superficie text-tinta-2 hover:text-tinta"
+                }`}
+              >
+                <span>{gc.nome || gc.jid}</span>
+                {gc.nicho && gc.nicho !== "geral" && (
+                  <span className="rounded bg-black/15 px-1.5 py-0.5 text-[10px] uppercase">
+                    {gc.nicho}
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setNovaEsteiraAberta((v) => !v)}
+            className="inline-flex h-8 items-center gap-1 rounded-[8px] border border-linha-forte bg-superficie px-3 text-xs font-semibold text-tinta hover:border-fogo hover:text-fogo"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>Nova Esteira / Nicho</span>
+          </button>
+        </div>
+
+        {novaEsteiraAberta && (
+          <div className="flex flex-wrap items-end gap-2 rounded-[10px] border border-fogo/30 bg-fogo/5 p-3 text-xs">
+            {gruposWa.length > 0 && (
+              <div>
+                <label className="mb-1 block font-semibold text-tinta-2">Grupo do WhatsApp</label>
+                <select
+                  value={novaEsteiraJid}
+                  onChange={(e) => {
+                    const jid = e.target.value;
+                    setNovaEsteiraJid(jid);
+                    const g = gruposWa.find((x) => x.jid === jid);
+                    if (g) setNovaEsteiraNome(g.nome);
+                  }}
+                  className="h-8 rounded-[8px] border border-linha-forte bg-superficie px-2.5 text-xs text-tinta"
+                >
+                  <option value="">Selecionar grupo...</option>
+                  {gruposWa.map((g) => (
+                    <option key={g.jid} value={g.jid}>
+                      {g.nome}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <div>
+              <label className="mb-1 block font-semibold text-tinta-2">Nome da Esteira</label>
+              <input
+                type="text"
+                value={novaEsteiraNome}
+                onChange={(e) => setNovaEsteiraNome(e.target.value)}
+                placeholder="Ex.: Grupo Cosméticos"
+                className="h-8 rounded-[8px] border border-linha-forte bg-superficie px-2.5 text-xs text-tinta"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold text-tinta-2">Nicho</label>
+              <select
+                value={novaEsteiraNicho}
+                onChange={(e) => setNovaEsteiraNicho(e.target.value)}
+                className="h-8 rounded-[8px] border border-linha-forte bg-superficie px-2.5 text-xs font-semibold text-tinta"
+              >
+                <option value="cosmeticos">Cosméticos &amp; Beleza</option>
+                <option value="tech">Tech &amp; Eletrônicos</option>
+                <option value="casa">Casa &amp; Cozinha</option>
+                <option value="moda">Moda &amp; Esporte</option>
+                <option value="games">Games &amp; PC</option>
+                <option value="mercado">Mercado &amp; Saúde</option>
+                <option value="geral">Geral (todas)</option>
+              </select>
+            </div>
+            <div className="flex-1 min-w-[160px]">
+              <label className="mb-1 block font-semibold text-tinta-2">Palavras-chave extras (opcional)</label>
+              <input
+                type="text"
+                value={novaEsteiraPalavras}
+                onChange={(e) => setNovaEsteiraPalavras(e.target.value)}
+                placeholder="Ex.: perfume, creme, shampoo"
+                className="h-8 w-full rounded-[8px] border border-linha-forte bg-superficie px-2.5 text-xs text-tinta"
+              />
+            </div>
+            <button
+              type="button"
+              disabled={salvandoNicho}
+              onClick={async () => {
+                const jidFinal = novaEsteiraJid.trim() || `esteira_${Date.now().toString(36)}`;
+                const nomeFinal = novaEsteiraNome.trim() || "Nova Esteira";
+                await salvarNichoGrupo(jidFinal, nomeFinal, novaEsteiraNicho, novaEsteiraPalavras);
+                setGrupoEsteiraJid(jidFinal);
+                setNovaEsteiraAberta(false);
+                setNovaEsteiraNome("");
+                setNovaEsteiraPalavras("");
+              }}
+              className="h-8 rounded-[8px] bg-acao px-4 text-xs font-semibold text-acao-texto hover:bg-acao-forte disabled:opacity-50"
+            >
+              Criar Esteira
+            </button>
+          </div>
+        )}
+
+        {destinosSelecionados.length > 0 && (
               <button
                 type="button"
                 onClick={() => setDestinosSelecionados([])}

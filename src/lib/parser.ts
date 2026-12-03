@@ -358,6 +358,19 @@ export async function parsearTextoOferta(
 ): Promise<OfertaParseada> {
   const urlEncontrada = extrairUrl(textoBruto);
   let urlExpandida = urlEncontrada ? await resolverLinkLojaReal(urlEncontrada, textoBruto) : "";
+  // Se o primeiro link expandiu para pagina de cupom da Shopee (/m/cupom), tenta outros links da mensagem
+  if (/shopee\.com\.br\/m\/cupom/i.test(urlExpandida)) {
+    const todosLinks = (textoBruto.match(/https?:\/\/[^\s<>()]+/gi) || []).filter(
+      (u) => u !== urlEncontrada
+    );
+    for (const alt of todosLinks) {
+      const expAlt = await resolverLinkLojaReal(alt, textoBruto);
+      if (expAlt && !/shopee\.com\.br\/m\/cupom/i.test(expAlt)) {
+        urlExpandida = expAlt;
+        break;
+      }
+    }
+  }
   const { preco, precoAntigo, descontoPct } = extrairPrecos(textoBruto);
   const cupom = extrairCupom(textoBruto);
   const tituloExtraido = extrairTitulo(textoBruto);

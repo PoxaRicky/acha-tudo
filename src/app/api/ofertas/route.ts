@@ -43,7 +43,9 @@ async function _GET(req: Request) {
   const loja = searchParams.get("loja");
   const busca = searchParams.get("q");
 
-  let sql = "SELECT * FROM ofertas WHERE 1=1";
+  let sql = `SELECT id, marca_id, fonte_id, titulo, loja, preco, preco_antigo, desconto_pct,
+    cupom, url_original, url_afiliado, imagem_url, hash_dedup, status,
+    cliques, exemplo, origem_label, criado_em, captada_em, enviada_em FROM ofertas WHERE 1=1`;
   const params: (string | number)[] = [];
 
   if (status === "expiradas") {
