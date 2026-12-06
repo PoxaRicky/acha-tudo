@@ -44,10 +44,16 @@ export default function ContaPage() {
   const [confirmarLimparOfertas, setConfirmarLimparOfertas] = useState(false);
   const [confirmarResetConta, setConfirmarResetConta] = useState(false);
   const [executandoAcao, setExecutandoAcao] = useState<string | null>(null);
+  const [autostartSuportado, setAutostartSuportado] = useState(false);
+  const [autostartAtivo, setAutostartAtivo] = useState(false);
+  const [salvandoAutostart, setSalvandoAutostart] = useState(false);
 
   async function carregar() {
     try {
-      const res = await fetch("/api/auth");
+      const [res, autoRes] = await Promise.all([
+        fetch("/api/auth"),
+        fetch("/api/sistema/autostart").catch(() => null),
+      ]);
       const data = (await res.json()) as {
         instalado?: boolean;
         usuario?: Usuario | null;
@@ -62,8 +68,39 @@ export default function ContaPage() {
       } else {
         setOperacao(data.operacao || "Acha-Tudo");
       }
+      if (autoRes?.ok) {
+        const autoData = (await autoRes.json()) as { suportado?: boolean; ativo?: boolean };
+        setAutostartSuportado(Boolean(autoData.suportado));
+        setAutostartAtivo(Boolean(autoData.ativo));
+      }
     } finally {
       setCarregando(false);
+    }
+  }
+
+  async function alternarAutostart() {
+    setSalvandoAutostart(true);
+    setFeedback(null);
+    try {
+      const res = await fetch("/api/sistema/autostart", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ativo: !autostartAtivo }),
+      });
+      const d = (await res.json().catch(() => ({}))) as { ok?: boolean; ativo?: boolean; erro?: string };
+      if (!res.ok || !d.ok) {
+        setFeedback({ tipo: "erro", texto: d.erro || "Não foi possível alterar o início automático." });
+        return;
+      }
+      setAutostartAtivo(Boolean(d.ativo));
+      setFeedback({
+        tipo: "ok",
+        texto: d.ativo
+          ? "Início automático com o Windows ativado."
+          : "Início automático com o Windows desativado.",
+      });
+    } finally {
+      setSalvandoAutostart(false);
     }
   }
 
@@ -415,6 +452,35 @@ export default function ContaPage() {
             </div>
           </form>
         </div>
+      )}
+
+      {autostartSuportado && (
+        <section className="rounded-[18px] border border-linha bg-superficie p-6 shadow-[var(--sombra-card)]">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h2 className="font-display text-lg font-bold text-tinta">Início automático com o Windows</h2>
+              <p className="mt-0.5 text-xs text-tinta-3">
+                Quando ativado, o Acha-Tudo liga sozinho em segundo plano sempre que você ligar o computador.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={alternarAutostart}
+              disabled={salvandoAutostart}
+              className={`rounded-[10px] px-4 py-2 text-xs font-bold transition disabled:opacity-50 ${
+                autostartAtivo
+                  ? "border border-linha-forte bg-rebaixo text-tinta hover:border-vermelho hover:text-vermelho"
+                  : "bg-ok text-white hover:opacity-90"
+              }`}
+            >
+              {salvandoAutostart
+                ? "Salvando..."
+                : autostartAtivo
+                ? "Desativar início automático"
+                : "Ativar início automático"}
+            </button>
+          </div>
+        </section>
       )}
 
       {/* Resetar / Começar de novo */}
