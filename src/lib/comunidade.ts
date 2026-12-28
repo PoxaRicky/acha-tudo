@@ -5,8 +5,8 @@ import { NOVIDADE_ATUAL, versaoMaior, type Novidade } from "./novidades";
 
 // O projeto no GitHub, so leitura e sem login: estrelas, versao nova e ajustes que ainda nao estao aqui.
 
-const REPO = "matheusmongarde/pega-oferta";
-const CABECALHOS = { accept: "application/vnd.github+json", "user-agent": "pega-oferta-painel", "x-github-api-version": "2022-11-28" };
+const REPO = "PoxaRicky/acha-tudo";
+const CABECALHOS = { accept: "application/vnd.github+json", "user-agent": "acha-tudo-painel", "x-github-api-version": "2022-11-28" };
 
 export interface Estrelas {
   total: number;

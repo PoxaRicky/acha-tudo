@@ -12,12 +12,12 @@ export function Seguir({ jaSeguiu, aoContinuar }: { jaSeguiu: boolean; aoContinu
   const [indo, ir] = useTransition();
   return (
     <div className="co-passo">
-      <img className="co-foto" src="https://github.com/matheusmongarde.png?size=320" alt="" width={148} height={148} />
+      <img className="co-foto" src="https://github.com/PoxaRicky.png?size=320" alt="Henrique Campos" width={148} height={148} />
       <Titulo>Me segue no X para abrir o galpão</Titulo>
       <p>É lá que eu solto os projetos.</p>
-      <a href="https://x.com/intent/follow?screen_name=mongarde" target="_blank" rel="noopener noreferrer" className={`co-x ${abriu ? "is-aberto" : ""}`} onClick={() => setAbriu(true)} onAuxClick={() => setAbriu(true)}>
+      <a href="https://x.com/intent/follow?screen_name=RiqueXL074" target="_blank" rel="noopener noreferrer" className={`co-x ${abriu ? "is-aberto" : ""}`} onClick={() => setAbriu(true)} onAuxClick={() => setAbriu(true)}>
         {MARCAS.x}
-        {abriu ? "Abrir o X de novo" : "Seguir @mongarde"}
+        {abriu ? "Abrir o X de novo" : "Seguir @RiqueXL074"}
         {abriu && !jaSeguiu && <Etiquetas />}
       </a>
       <button
@@ -36,7 +36,7 @@ export function Seguir({ jaSeguiu, aoContinuar }: { jaSeguiu: boolean; aoContinu
         {abriu ? "Valeu! Continuar" : "Continuar"}
       </button>
       {erro && <p role="alert" className="co-erro">{erro}</p>}
-      <small>O X abre numa aba nova. O Pega Oferta não confere o follow: fica na sua mão.</small>
+      <small>O X abre numa aba nova. O Acha-Tudo não confere o follow: fica na sua mão.</small>
     </div>
   );
 }

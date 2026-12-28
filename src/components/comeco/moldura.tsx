@@ -78,7 +78,7 @@ export function Moldura({ esteira, sair, saindo = false, children }: { esteira?:
       <header>
         <span className="co-marca">
           <AvatarLogo size={38} />
-          <b>pega-oferta</b>
+          <b>Acha-Tudo</b>
         </span>
         {esteira}
         <div>{sair}</div>

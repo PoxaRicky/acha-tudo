@@ -7,13 +7,12 @@ import type { Comunidade } from "@/lib/comunidade";
 import { NOVIDADES } from "@/lib/novidades";
 import { MARCAS } from "./marcas";
 
-const COMANDO = "git pull && npm install && npm run tudo";
-const REDES = [
-  { id: "x", nome: "Onde eu solto os projetos", acao: "Seguir @mongarde", link: "https://x.com/intent/follow?screen_name=mongarde" },
-  { id: "youtube", nome: "Aprenda como eu faço", acao: "Ver no YouTube", link: "https://www.youtube.com/@mongarde" },
-  { id: "instagram", nome: "O que vem por aí", acao: "Seguir @mongarde_", link: "https://instagram.com/mongarde_" },
-  { id: "cafe", nome: "Te ajudou?", acao: "Pagar um café", link: "https://deidegraca.com.br" },
-] as const;
+const COMANDO = "git pull && npm install && npm run build && npm run tudo:prod";
+const REDES: Array<{ id: "x" | "youtube" | "instagram"; nome: string; acao: string; link: string | null }> = [
+  { id: "x", nome: "Onde eu solto os projetos", acao: "Seguir @RiqueXL074", link: "https://x.com/intent/follow?screen_name=RiqueXL074" },
+  { id: "youtube", nome: "Aprenda como eu faço", acao: "Aguarde", link: null },
+  { id: "instagram", nome: "Instagram profissional", acao: "Seguir @henriquecampos_dc", link: "https://instagram.com/henriquecampos_dc" },
+];
 
 /** Numero que anda ate o valor novo, em vez de pular. */
 function useContador(alvo: number) {
@@ -55,7 +54,7 @@ function Atualizar() {
   const [copiou, setCopiou] = useState(false);
   return (
     <div className="at-comando">
-      <p>Pare o Pega Oferta, copie a pasta dados e rode no terminal, dentro da pasta dele:</p>
+      <p>Pare o Acha-Tudo, copie a pasta dados e rode no terminal, dentro da pasta dele:</p>
       <code>{COMANDO}</code>
       <button
         type="button"
@@ -87,20 +86,31 @@ export function TelaAtualizacoes() {
     <div className="at">
       <section className="at-eu" aria-label="Quem fez">
         <div>
-          <img src="https://github.com/matheusmongarde.png?size=320" alt="" width={120} height={120} />
+          <img src="https://github.com/PoxaRicky.png?size=320" alt="Henrique Campos" width={120} height={120} />
           <h2>
             <small>Quem fez</small>
-            Matheus Mongarde
+            Henrique Campos
+            <small style={{ marginTop: 4, fontSize: 11, opacity: 0.72, fontWeight: 500 }}>
+              Baseado no open source de Matheus Mongarde
+            </small>
           </h2>
         </div>
         <ul>
           {REDES.map((r) => (
             <li key={r.id} className={`is-${r.id}`}>
-              <a href={r.link} target="_blank" rel="noreferrer">
-                {MARCAS[r.id]}
-                <strong>{r.nome}</strong>
-                <span>{r.acao}</span>
-              </a>
+              {r.link ? (
+                <a href={r.link} target="_blank" rel="noreferrer">
+                  {MARCAS[r.id]}
+                  <strong>{r.nome}</strong>
+                  <span>{r.acao}</span>
+                </a>
+              ) : (
+                <div style={{ display: "grid", placeItems: "center", gap: 6, height: "100%", padding: "14px 12px", textAlign: "center", opacity: 0.88 }}>
+                  {MARCAS[r.id]}
+                  <strong>{r.nome}</strong>
+                  <span>{r.acao}</span>
+                </div>
+              )}
             </li>
           ))}
         </ul>
@@ -139,7 +149,7 @@ export function TelaAtualizacoes() {
             <span>
               <i aria-hidden /> estrelas ao vivo
             </span>
-            <a href={vivo?.estrelas?.url || "https://github.com/matheusmongarde/pega-oferta"} target="_blank" rel="noreferrer">
+            <a href={vivo?.estrelas?.url || "https://github.com/PoxaRicky/acha-tudo"} target="_blank" rel="noreferrer">
               Dar uma estrela
             </a>
           </>

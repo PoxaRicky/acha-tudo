@@ -7,9 +7,9 @@ import "@fontsource/ibm-plex-mono/600.css";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "pega-oferta — Motor open-source de grupos de ofertas",
+  title: "Acha-Tudo — Motor de ofertas por Henrique Campos",
   description:
-    "Garimpe ofertas, limpe textos, troque o link pela sua tag de afiliado, barre repetidas e dispare no Telegram, WhatsApp e vitrine web.",
+    "Garimpe ofertas, limpe textos, troque o link pela sua tag de afiliado, barre repetidas e dispare no WhatsApp, Telegram, redes e vitrine web.",
 };
 
 /** Tema e largura do menu escolhidos entram antes da primeira pintura, senao a tela pisca. */

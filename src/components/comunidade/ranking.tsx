@@ -6,8 +6,8 @@ import { ArrowDown, ArrowUp } from "lucide-react";
 import { useLeitura } from "@/lib/ao-vivo";
 import type { Projeto, Ranking } from "@/lib/ranking";
 
-const SITE = "https://mamaevireidev.com.br";
-const pontos = (n: number) => `${n.toLocaleString("pt-BR")} ${n === 1 ? "ponto" : "pontos"}`;
+const SITE = "https://github.com/PoxaRicky?tab=repositories";
+const pontos = (n: number) => `${n.toLocaleString("pt-BR")} ${n === 1 ? "estrela" : "estrelas"}`;
 
 function Logo({ p }: { p: Projeto }) {
   const [falhou, setFalhou] = useState(false);
@@ -66,9 +66,9 @@ export function TelaRanking({ inicial, pagina }: { inicial: Ranking | null; pagi
   return (
     <div className="rk">
       <div className="rk-topo">
-        <Relogio ate={r.fechaEm} />
+        {r.fechaEm ? <Relogio ate={r.fechaEm} /> : <span className="text-xs font-semibold text-tinta-2">Sincronizado ao vivo com GitHub (@PoxaRicky) · {r.total} projetos</span>}
         <a href={SITE} target="_blank" rel="noreferrer" className="fn-bot is-forte">
-          Colocar meu projeto
+          Ver no GitHub
         </a>
       </div>
       {r.podio.length > 0 && (
