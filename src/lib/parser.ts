@@ -37,10 +37,16 @@ export function extrairPrecos(texto: string): {
   precoAntigo: number | null;
   descontoPct: number | null;
 } {
+  // Remove trechos de cashback e frete antes de extrair precos para nao confundir com o valor do produto
+  const textoLimpo = texto
+    .replace(/R\$\s*\d+(?:[.,]\d{1,2})?\s*(?:de\s+)?cashback/gi, " ")
+    .replace(/cashback\s*(?:de\s*)?R\$\s*\d+(?:[.,]\d{1,2})?/gi, " ")
+    .replace(/frete[^.\n]{0,60}:\s*(?:a\s+partir\s+de\s+)?R\$\s*\d+(?:[.,]\d{1,2})?/gi, " ");
+
   const regex = /R\$\s*(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:,\d{1,2})?)/gi;
   const encontrados: number[] = [];
   let match: RegExpExecArray | null;
-  while ((match = regex.exec(texto)) !== null) {
+  while ((match = regex.exec(textoLimpo)) !== null) {
     const val = parseNumeroBR(match[1]);
     if (val > 0) encontrados.push(val);
   }

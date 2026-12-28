@@ -16,6 +16,7 @@ import { extrairMetadadosUrl, otimizarImagemProduto, registrarCupomAutomatico } 
 import { registrarPrecoHistorico } from "./db-v3";
 import { getDbV4 } from "./db-v4";
 import { finalizarLinkAfiliado, credenciaisShopee } from "./shopee-api";
+import { canalTelegramDaUrl, lerPostsDaPrevia, urlPreviaTelegram } from "./telegram-publico";
 
 export interface ResultadoColeta {
   fonte_id: string;
@@ -785,12 +786,83 @@ export async function coletarFonteRss(fonte: Fonte): Promise<ResultadoColeta> {
     return res;
   }
 
-  // Roteamento automatico para Promobit (ofertas + cupons ao vivo) e Awin Promotions API
+  // Roteamento automatico para Promobit (ofertas + cupons ao vivo), Awin Promotions API e Canais Publicos do Telegram
   if (/promobit\.com\.br/i.test(fonte.url)) {
     return coletarPromobit(fonte, marca);
   }
   if (/api\.awin\.com\/publisher\//i.test(fonte.url)) {
     return coletarAwinPromotions(fonte, marca);
+  }
+  const slugTg = canalTelegramDaUrl(fonte.url);
+  if (slugTg) {
+    try {
+      const rTg = await fetch(urlPreviaTelegram(slugTg), {
+        headers: {
+          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0 Safari/537.36",
+          Accept: "text/html",
+        },
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!rTg.ok) {
+        res.erro = `Telegram retornou HTTP ${rTg.status}.`;
+        return res;
+      }
+      const posts = lerPostsDaPrevia(await rTg.text()).reverse();
+      res.lidas = posts.length;
+      getDbV4();
+      const insertStmt = db.prepare(`
+        INSERT INTO ofertas (
+          id, marca_id, fonte_id, titulo, loja, preco, preco_antigo, desconto_pct,
+          cupom, url_original, url_afiliado, imagem_url, hash_dedup, status,
+          cliques, exemplo, origem_label, texto_original, criado_em, captada_em, enviada_em
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'nova', 0, 0, ?, ?, ?, ?, NULL)
+      `);
+      const limite3h = Date.now() - 3 * 3600_000;
+      const { parsearTextoOferta } = await import("./parser");
+      for (const post of posts.slice(0, 10)) {
+        const pubMs = post.data ? Date.parse(post.data) : Date.now();
+        if (pubMs > 0 && pubMs < limite3h) {
+          res.filtradas++;
+          continue;
+        }
+        const parseada = await parsearTextoOferta(post.texto, marca);
+        if (!parseada.url_original) continue;
+        if (jaExisteRecente(parseada.hash_dedup, parseada.titulo, parseada.url_original)) {
+          res.duplicadas++;
+          continue;
+        }
+        const agoraIso = new Date().toISOString();
+        insertStmt.run(
+          gerarId("ofr"),
+          marca.id,
+          fonte.id,
+          parseada.titulo.slice(0, 140),
+          parseada.loja,
+          parseada.preco,
+          parseada.preco_antigo,
+          parseada.desconto_pct,
+          parseada.cupom,
+          parseada.url_original,
+          parseada.url_afiliado,
+          parseada.imagem_url || post.foto,
+          parseada.hash_dedup,
+          `Telegram · @${slugTg}`,
+          post.texto.slice(0, 500),
+          post.data || agoraIso,
+          agoraIso
+        );
+        res.novas++;
+      }
+      db.prepare("UPDATE fontes SET ultima_coleta = ?, total_coletadas = total_coletadas + ? WHERE id = ?").run(
+        new Date().toISOString(),
+        res.novas,
+        fonte.id
+      );
+      return res;
+    } catch (err) {
+      res.erro = err instanceof Error ? err.message : "Erro ao ler canal publico do Telegram.";
+      return res;
+    }
   }
 
   if (fonte.tipo !== "rss") {

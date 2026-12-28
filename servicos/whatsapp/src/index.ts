@@ -701,7 +701,7 @@ async function conectarInstancia(id = "principal", nome?: string) {
         const code = (u.lastDisconnect?.error as { output?: { statusCode?: number } } | undefined)
           ?.output?.statusCode;
         inst.sock = null;
-        if (code === DisconnectReason.loggedOut || code === DisconnectReason.badSession) {
+        if (code === DisconnectReason.loggedOut) {
           await fs.rm(inst.sessaoDir, { recursive: true, force: true });
           inst.estado = "desconectado";
           inst.qrDataUrl = null;
