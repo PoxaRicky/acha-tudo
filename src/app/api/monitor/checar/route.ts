@@ -1,12 +1,12 @@
-import { comContextoUsuario } from "@/lib/auth";
 import { NextResponse } from "next/server";
+import { lerCorpo } from "@/lib/corpo";
 import { getDbV4 } from "@/lib/db-v4";
-import { checarMonitor } from "@/lib/automacao";
+import { checarMonitor } from "@/lib/precos-vigiados";
 
 export const dynamic = "force-dynamic";
 
-async function _POST(req: Request) {
-  const body = (await req.json().catch(() => ({}))) as { id?: string };
+export async function POST(req: Request) {
+  const body = await lerCorpo<{ id?: string }>(req, "id");
 
   if (body.id) {
     const res = await checarMonitor(body.id);
@@ -25,8 +25,4 @@ async function _POST(req: Request) {
     if (r) resultados.push(r);
   }
   return NextResponse.json({ ok: true, checados: resultados.length, resultados });
-}
-
-export async function POST(...args: Parameters<typeof _POST>) {
-  return comContextoUsuario(() => _POST(...args));
 }

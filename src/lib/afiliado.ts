@@ -1,12 +1,7 @@
 import crypto from "node:crypto";
-import dns from "node:dns";
+import { EnderecoBloqueado, fetchSeguro } from "./rede-segura";
 import type { Marca } from "./db";
-
-try {
-  dns.setDefaultResultOrder("ipv4first");
-} catch {
-  /* ignora se indisponivel */
-}
+import { produtoDoHtmlDaVitrineML } from "./vitrine-ml";
 
 export type LojaDetectada =
   | "amazon"
@@ -25,205 +20,266 @@ export const NOMES_LOJAS: Record<LojaDetectada, string> = {
   outra: "Loja",
 };
 
-const DOMINIOS_ENCURTADORES = [
-  "amzn.to",
-  "a.co",
-  "link.amazon",
-  "amzlinks.in",
-  "shope.ee",
-  "s.shopee.com.br",
-  "mercadolivre.com/sec",
-  "mercadolivre.com.br/social/",
-  "mercadolivre.com/social/",
-  "meli.la",
-  "s.click.aliexpress.com",
-  "bit.ly",
-  "tinyurl.com",
-  "tidd.ly",
-  "gatry.com",
-  "canalte.ch",
-  "tecno.click",
-  "click.linksynergy.com",
-];
+/** Lojas com link oficial de afiliado. So esses links vao para os grupos. */
+export const LOJAS_OFICIAIS = ["amazon", "mercadolivre", "shopee", "aliexpress"] as const;
+export type LojaOficial = (typeof LOJAS_OFICIAIS)[number];
 
-export function desembrulharParametroDestino(urlStr: string): string {
-  try {
-    const u = new URL(urlStr);
-    const host = u.hostname.toLowerCase();
-    // Mercado Livre bot-verification redirect (?go=https://www.mercadolivre.com.br/p/MLB...)
-    if (
-      (host.includes("mercadolivre.com") || host.includes("mercadolibre.com")) &&
-      (u.pathname.includes("/gz/account-verification") || u.pathname.includes("/lgz/login"))
-    ) {
-      const go = u.searchParams.get("go");
-      if (go && /^https?:\/\//i.test(go)) return go;
-    }
-    // LinkSynergy / Rakuten deeplink (?murl=https://...)
-    if (host.includes("linksynergy.com")) {
-      const murl = u.searchParams.get("murl");
-      if (murl && /^https?:\/\//i.test(murl)) return murl;
-    }
-    // Awin cread.php envolvendo Amazon/ML/Shopee/AliExpress (?ued=https://...)
-    if (host.includes("awin1.com")) {
-      const ued = u.searchParams.get("ued") || u.searchParams.get("p");
-      if (
-        ued &&
-        /^https?:\/\//i.test(ued) &&
-        /(?:amazon\.|mercadoli(?:vre|bre)\.|shopee\.|aliexpress\.)/i.test(ued)
-      ) {
-        return ued;
-      }
-    }
-  } catch {
-    /* mantem original */
-  }
-  return urlStr;
+export function ehLojaOficial(loja: string): loja is LojaOficial {
+  return (LOJAS_OFICIAIS as readonly string[]).includes(loja);
 }
 
-/** Detecta a loja pelo DOMINIO do link (nao por pedaco de texto: "loja.com" nao e "a.co"). */
-export function detectarLoja(urlStr: string): LojaDetectada {
-  const desempacotada = desembrulharParametroDestino(urlStr.trim());
-  let host = "";
+function hostDoLink(urlStr: string): string {
+  const t = (urlStr || "").trim();
   try {
-    host = new URL(/^https?:\/\//i.test(desempacotada) ? desempacotada : `https://${desempacotada}`).hostname.toLowerCase();
+    return new URL(/^https?:\/\//i.test(t) ? t : `https://${t}`).hostname.toLowerCase();
   } catch {
-    return "outra";
+    return "";
   }
-  const eh = (...dominios: string[]) => dominios.some((d) => host === d || host.endsWith(`.${d}`));
-  if (eh("amazon.com.br", "amazon.com", "amzn.to", "amzn.com", "a.co", "link.amazon", "amzlinks.in")) return "amazon";
-  if (eh("mercadolivre.com.br", "mercadolivre.com", "mercadolibre.com", "meli.la")) return "mercadolivre";
-  if (eh("shopee.com.br", "shopee.com", "shope.ee")) return "shopee";
-  if (eh("aliexpress.com", "aliexpress.us")) return "aliexpress";
-  if (
-    eh(
-      "awin1.com",
-      "tidd.ly",
-      "magazineluiza.com.br",
-      "magalu.com",
-      "magalu.com.br",
-      "kabum.com.br",
-      "nike.com.br",
-      "netshoes.com.br"
-    )
-  ) {
-    return "awin";
+}
+
+/**
+ * Dominios reais de cada loja (lista fixa). Nada de "amazon.<qualquer coisa>": amazon.zz ou
+ * shopee.xyz podem ser registrados por qualquer um e nao sao loja oficial.
+ */
+const DOMINIOS_LOJA: Record<LojaOficial, readonly string[]> = {
+  amazon: [
+    "amazon.com", "amazon.com.br", "amazon.ca", "amazon.com.mx", "amazon.co.uk", "amazon.de",
+    "amazon.fr", "amazon.it", "amazon.es", "amazon.nl", "amazon.se", "amazon.pl", "amazon.com.be",
+    "amazon.com.tr", "amazon.ae", "amazon.sa", "amazon.eg", "amazon.in", "amazon.co.jp",
+    "amazon.sg", "amazon.com.au", "amazon.cn", "amazon.ie",
+  ],
+  mercadolivre: [
+    "mercadolivre.com.br", "mercadolivre.com", "mercadolibre.com", "mercadolibre.com.ar",
+    "mercadolibre.com.mx", "mercadolibre.cl", "mercadolibre.com.co", "mercadolibre.com.pe",
+    "mercadolibre.com.uy", "mercadolibre.com.ve", "mercadolibre.com.ec", "mercadolibre.com.bo",
+    "mercadolibre.com.py", "mercadolibre.co.cr", "mercadolibre.com.do", "mercadolibre.com.pa",
+    "mercadolibre.com.gt", "mercadolibre.com.hn", "mercadolibre.com.ni", "mercadolibre.com.sv",
+  ],
+  shopee: [
+    "shopee.com.br", "shopee.com", "shopee.com.mx", "shopee.com.co", "shopee.cl", "shopee.co.id",
+    "shopee.com.my", "shopee.ph", "shopee.sg", "shopee.co.th", "shopee.tw", "shopee.vn",
+  ],
+  aliexpress: ["aliexpress.com", "aliexpress.us", "aliexpress.ru"],
+};
+
+/** Site da loja de verdade (onde fica a pagina do produto): o dominio oficial ou um subdominio dele. */
+function hostDeLoja(host: string): LojaOficial | null {
+  const h = host.replace(/\.$/, "");
+  for (const loja of LOJAS_OFICIAIS) {
+    if (DOMINIOS_LOJA[loja].some((d) => h === d || h.endsWith(`.${d}`))) return loja;
   }
+  return null;
+}
+
+/**
+ * Detecta a loja pelo DOMINIO do link (nao por pedaco de texto: "loja.com" nao e "a.co").
+ * Sem lista fixa de encurtador: qualquer dominio com o nome da loja (amazon.*, *.amazon, amzn.*,
+ * mercadolivre/mercadolibre, meli.la, shopee/shope.ee/shp.ee, aliexpress) conta.
+ */
+export function detectarLoja(urlStr: string): LojaDetectada {
+  const host = hostDoLink(urlStr);
+  if (!host) return "outra";
+  const loja = hostDeLoja(host);
+  if (loja) return loja;
+  if (/(^|\.)(amzn\.[a-z.]+|a\.co)$|(^|\.)amazon$|\.amazon\.[a-z.]+$/.test(host)) return "amazon";
+  if (/(^|\.)(meli\.la|mercadoli[vb]re\.[a-z.]+)$/.test(host)) return "mercadolivre";
+  if (/(^|\.)(shope\.ee|shp\.ee|shopee\.[a-z.]+)$/.test(host)) return "shopee";
+  if (/(^|\.)aliexpress\.[a-z.]+$/.test(host)) return "aliexpress";
+  if (/(^|\.)(awin1\.com|tidd\.ly)$/.test(host)) return "awin";
   return "outra";
 }
 
-const cacheImagemResolvida = new Map<string, string>();
-
-export function obterImagemCacheadaUrl(urlStr: string): string {
-  return cacheImagemResolvida.get(urlStr) || "";
+/**
+ * Ja e a pagina da loja (e nao um encurtador/redirecionador/vitrine)? So esses vao pro grupo.
+ * Excecoes que sao link oficial gerado com a SUA conta: s.shopee.com.br (API da Shopee) e o
+ * deep link s.click.aliexpress.com/deep_link.htm (montado com a sua aff_short_key).
+ */
+export function linkDeLojaOficial(url: string | null | undefined): boolean {
+  const u = (url || "").trim();
+  const host = hostDoLink(u);
+  if (!host) return false;
+  if (/^s\.shopee\.com\.br$/.test(host)) return true;
+  if (/^s\.click\.aliexpress\.com$/.test(host)) return /\/deep_link\.htm/i.test(u);
+  if (!hostDeLoja(host)) return false;
+  if (/mercadoli[vb]re\.com(\.[a-z]{2})?\/(sec|social)\//i.test(u)) return false;
+  return true;
 }
 
-export async function desencurtarUrl(urlInicial: string): Promise<string> {
-  const comProto = /^https?:\/\//i.test(urlInicial.trim())
-    ? urlInicial.trim()
-    : `https://${urlInicial.trim()}`;
-  const limpa = desembrulharParametroDestino(comProto);
-  if (!/^https?:\/\//i.test(limpa)) return limpa;
+const UA_EXPANDIR =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36";
 
-  const ehEncurtador = (u: string) =>
-    DOMINIOS_ENCURTADORES.some((d) => u.toLowerCase().includes(d)) ||
-    (detectarLoja(u) === "outra" && !/promobit\.com\.br/i.test(u));
+export function ehVitrineML(url: string): boolean {
+  return /mercadoli[vb]re\.com(\.[a-z]{2})?\/social\//i.test(url || "");
+}
 
-  if (!ehEncurtador(limpa)) return limpa;
+/** Pagina que e o produto em si (nao busca, nao vitrine). */
+export function ehPaginaDeProduto(url: string): boolean {
+  const loja = hostDeLoja(hostDoLink(url));
+  if (!loja) return false;
+  if (loja === "amazon") return /\/(dp|gp\/product|gp\/aw\/d)\/[A-Z0-9]{10}/i.test(url);
+  if (loja === "mercadolivre") return /\/p\/MLB\d+|\/up\/MLBU\d+|MLB-?\d{7,}/i.test(url) && !ehVitrineML(url);
+  if (loja === "shopee") return /-i\.\d+\.\d+|\/product\/\d+\/\d+/.test(url);
+  return /\/item\/\d+\.html/.test(url);
+}
 
-  let atual = limpa;
-  const headers = {
-    "User-Agent":
-      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-    Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-    "Accept-Language": "pt-BR,pt;q=0.9,en;q=0.8",
-  };
+/**
+ * Chegou na loja de verdade? (pagina da loja que nao e encurtador/vitrine). Daqui pra frente nao
+ * segue mais: a loja as vezes joga robo pra pagina de erro (ex.: shopee.com.br/unsupported.html).
+ */
+export function chegouNaLoja(url: string): boolean {
+  const host = hostDoLink(url);
+  if (!hostDeLoja(host)) return false;
+  if (/^(s\.shopee\.|shope\.ee|shp\.ee|s\.click\.aliexpress\.)/.test(host)) return false;
+  if (/mercadoli[vb]re\.com(\.[a-z]{2})?\/(sec|social)\//i.test(url)) return false;
+  let caminho = "";
+  try {
+    caminho = new URL(/^https?:\/\//i.test(url.trim()) ? url.trim() : `https://${url.trim()}`).pathname;
+  } catch {
+    return false;
+  }
+  if (/\/(unsupported|error|captcha|login|signin)(\.html)?([/?#]|$)/i.test(caminho)) return false;
+  return true;
+}
 
-  for (let hop = 0; hop < 5; hop++) {
-    atual = desembrulharParametroDestino(atual);
-    if (hop > 0 && !ehEncurtador(atual)) {
-      break;
-    }
+async function abrir(url: string): Promise<{ status: number; local: string; html: string } | null> {
+  for (let tentativa = 0; tentativa < 2; tentativa++) {
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 5000);
-      const res = await fetch(atual, {
+      const timer = setTimeout(() => controller.abort(), 10000);
+      const res = await fetchSeguro(url, {
         method: "GET",
         redirect: "manual",
         signal: controller.signal,
-        headers,
+        headers: { "User-Agent": UA_EXPANDIR, "Accept-Language": "pt-BR,pt;q=0.9", Accept: "text/html,*/*" },
       });
+      let html = "";
+      if (res.status < 300 && (res.headers.get("content-type") || "").includes("html")) {
+        html = (await res.text()).slice(0, 1_500_000);
+      }
       clearTimeout(timer);
-
-      const loc = res.headers.get("location");
-      if (loc && res.status >= 300 && res.status < 400) {
-        atual = desembrulharParametroDestino(new URL(loc, atual).toString());
-        continue;
-      }
-
-      if (res.ok) {
-        const html = await res.text().catch(() => "");
-        // Pagina /social/ do Mercado Livre (listas/perfis de terceiros): extrai a URL real do produto MLB + cacheia a foto HD
-        if (/mercadoli(?:vre|bre)\.com(?:\.br)?\/social\//i.test(atual)) {
-          const ogImgMatch = html.match(
-            /<meta[^>]+property=["']og:image(?::secure_url)?["'][^>]+content=["']([^"']+)["']/i
-          );
-          const mlImgId = ogImgMatch?.[1]?.match(/(\d{5,}-[A-Z]{3}\d+_\d+)/i)?.[1];
-          const hdImg = mlImgId ? `https://http2.mlstatic.com/D_NQ_NP_2X_${mlImgId}-F.jpg` : "";
-
-          const ehListaUnica = /\/social\/[^/?#]+\/lists\//i.test(atual);
-          const mlbCandidatas = (
-            html.match(/https?:\/\/(?:www\.|produto\.)?mercadolivre\.com\.br\/[^"'\s<>\\]+/gi) || []
-          )
-            .map((m) => m.replace(/\\u002F/gi, "/").replace(/&amp;/g, "&").split("#")[0]!)
-            .filter((x) => /\/p\/MLB\d+|\/up\/MLBU\d+|MLB-?\d{7,14}/i.test(x) && !/\/social\//i.test(x));
-
-          if (mlbCandidatas[0]) {
-            const escolhida = desembrulharParametroDestino(mlbCandidatas[0]);
-            if (hdImg) {
-              cacheImagemResolvida.set(escolhida, hdImg);
-              const pMlb = escolhida.match(/\/p\/(MLB\d+)/i)?.[1];
-              if (pMlb) {
-                cacheImagemResolvida.set(`https://www.mercadolivre.com.br/p/${pMlb.toUpperCase()}`, hdImg);
-              }
-            }
-            // Se era /social/<perfil>?ref=... (nao /lists/), guarda flag ?_from_social_feed=1 para validar coerencia com o titulo
-            if (!ehListaUnica) {
-              try {
-                const uTmp = new URL(escolhida);
-                uTmp.searchParams.set("_from_social_feed", "1");
-                atual = uTmp.toString();
-              } catch {
-                atual = escolhida;
-              }
-            } else {
-              atual = escolhida;
-            }
-            break;
-          }
-          atual = "https://www.mercadolivre.com.br/cupons";
-          break;
-        }
-        const metaRefresh = html.match(
-          /<meta[^>]+http-equiv=["']?refresh["']?[^>]+content=["'][^"']*url=([^"'\s>]+)/i
-        );
-        if (metaRefresh?.[1]) {
-          atual = new URL(metaRefresh[1], atual).toString();
-          continue;
-        }
-        const jsRedirect = html.match(
-          /(?:window\.location(?:\.href)?|location\.replace)\s*(?:=|\()\s*["'](https?:\/\/[^"']+)["']/i
-        );
-        if (jsRedirect?.[1]) {
-          atual = jsRedirect[1];
-          continue;
-        }
-      }
-      break;
-    } catch {
-      break;
+      return { status: res.status, local: res.headers.get("location") || "", html };
+    } catch (e) {
+      if (e instanceof EnderecoBloqueado) return null;
+      /* tenta mais uma vez */
     }
   }
+  return null;
+}
 
+/** Proximo pulo escondido no HTML: meta refresh, location.href em JS, ou canonical/og:url da loja. */
+function proximoPuloNoHtml(html: string, base: string): string | null {
+  const absoluto = (v: string) => {
+    try {
+      return new URL(v.replace(/&amp;/g, "&").replace(/\\\//g, "/"), base).toString();
+    } catch {
+      return null;
+    }
+  };
+  const refresh = html.match(/<meta[^>]+http-equiv=["']?refresh["']?[^>]+content=["'][^"']*url=([^"'>\s]+)/i);
+  if (refresh) return absoluto(refresh[1]);
+  const js = html.match(/(?:window\.|document\.)?location(?:\.href)?\s*(?:=|\.replace\(|\.assign\()\s*["']([^"']+)["']/i);
+  if (js && /^https?:|^\//i.test(js[1])) return absoluto(js[1]);
+  for (const re of [
+    /<link[^>]+rel=["']canonical["'][^>]+href=["']([^"']+)["']/i,
+    /<meta[^>]+property=["']og:url["'][^>]+content=["']([^"']+)["']/i,
+  ]) {
+    const m = html.match(re);
+    const u = m && absoluto(m[1]);
+    if (u && hostDeLoja(hostDoLink(u))) return u;
+  }
+  return null;
+}
+
+/** Pagina intermediaria (agregador, encurtador com botao) com UM produto de loja dentro: pega ele. */
+function produtoUnicoNoHtml(html: string): string | null {
+  const texto = html.replace(/\\u002F/gi, "/").replace(/\\\//g, "/").replace(/&amp;/g, "&");
+  const achados = new Map<string, string>();
+  const padroes: Array<[RegExp, (m: RegExpMatchArray) => [string, string]]> = [
+    [/https?:\/\/(?:www\.)?amazon\.com\.br\/(?:[^"'\s<>]*\/)?(?:dp|gp\/product)\/([A-Z0-9]{10})/gi, (m) => [`amz:${m[1].toUpperCase()}`, `https://www.amazon.com.br/dp/${m[1].toUpperCase()}`]],
+    [/https?:\/\/(?:www\.)?mercadolivre\.com\.br\/[^"'\s<>?#]*\/p\/(MLB\d+)/gi, (m) => [`ml:${m[1]}`, m[0]]],
+    [/https?:\/\/produto\.mercadolivre\.com\.br\/(MLB-\d+)[^"'\s<>?#]*/gi, (m) => [`ml:${m[1]}`, m[0]]],
+    [/https?:\/\/(?:www\.)?shopee\.com\.br\/[^"'\s<>?#]*-i\.(\d+)\.(\d+)/gi, (m) => [`shp:${m[2]}`, m[0]]],
+    [/https?:\/\/(?:[a-z]{2,3}\.)?aliexpress\.com\/item\/(\d+)\.html/gi, (m) => [`ali:${m[1]}`, m[0]]],
+  ];
+  for (const [re, f] of padroes) {
+    for (const m of texto.matchAll(re)) {
+      const [chave, url] = f(m);
+      if (!achados.has(chave)) achados.set(chave, url);
+    }
+  }
+  return achados.size === 1 ? Array.from(achados.values())[0] : null;
+}
+
+/**
+ * Link de afiliado do ML (meli.la, mercadolivre.com/sec) de outra pessoa abre a VITRINE dela
+ * (/social/<perfil>?matt_tool=<tag dela>), nao o produto. Pega o link limpo do produto em
+ * destaque, sem a tag de ninguem (ver vitrine-ml).
+ */
+export async function produtoDaVitrineML(urlVitrine: string): Promise<string | null> {
+  if (!ehVitrineML(urlVitrine)) return null;
+  const r = await abrir(urlVitrine);
+  return r?.html ? produtoDoHtmlDaVitrineML(r.html) : null;
+}
+
+/**
+ * Do link que chegou (encurtador de qualquer tipo, redirecionador, vitrine, link de afiliado de
+ * outra pessoa) ate a pagina da loja. Nao depende de lista de encurtadores: segue pulo a pulo
+ * qualquer link que ainda nao seja a loja (ate 10 pulos) e para assim que chega nela.
+ * Se nao chegar na loja, devolve o ultimo endereco (e a oferta cai em "Sem link oficial de loja").
+ */
+export async function desencurtarUrl(urlInicial: string): Promise<string> {
+  const pulos: string[] = [];
+  const final = await seguirPulos(urlInicial, pulos);
+  if (pulos.length > 1 || (pulos[0] && pulos[0] !== final)) {
+    if (trilhas.size > 1_000) trilhas.clear();
+    trilhas.set(final, pulos.filter((p) => p !== final));
+  }
+  return final;
+}
+
+/** Por onde o link passou ate chegar na loja, para a Sala de quebra mostrar. So os ultimos. */
+const lembrado = globalThis as typeof globalThis & { __pegaTrilhas?: Map<string, string[]> };
+const trilhas = (lembrado.__pegaTrilhas ??= new Map<string, string[]>());
+export const trilhaAte = (urlFinal: string) => trilhas.get(urlFinal) || [];
+
+/** A identificacao de afiliado que o link carrega, de quem quer que seja. "" = link limpo. */
+export function tagNoLink(url: string): string {
+  try {
+    const q = new URL(url).searchParams;
+    const shopee = q.get("utm_source") || "";
+    return (
+      q.get("tag") || q.get("matt_word") || (/^an_/.test(shopee) ? shopee.slice(3) : "") || q.get("aff_short_key") || q.get("aff_fcid")?.slice(0, 10) || ""
+    ).slice(0, 60);
+  } catch {
+    return "";
+  }
+}
+
+async function seguirPulos(urlInicial: string, pulos: string[]): Promise<string> {
+  let atual = urlInicial.trim();
+  if (!/^https?:\/\//i.test(atual)) return atual;
+  const vistos = new Set<string>();
+  for (let pulo = 0; pulo < 10; pulo++) {
+    if (chegouNaLoja(atual)) return atual;
+    if (vistos.has(atual)) return atual;
+    vistos.add(atual);
+    pulos.push(atual);
+    const r = await abrir(atual);
+    if (!r) return atual;
+    if (r.status >= 300 && r.status < 400 && r.local) {
+      try {
+        atual = new URL(r.local, atual).toString();
+      } catch {
+        return atual;
+      }
+      continue;
+    }
+    if (ehVitrineML(atual)) return produtoDoHtmlDaVitrineML(r.html) || atual;
+    if (!r.html) return atual;
+    const proximo = proximoPuloNoHtml(r.html, atual) || produtoUnicoNoHtml(r.html);
+    if (!proximo || proximo === atual) return atual;
+    atual = proximo;
+  }
   return atual;
 }
 
@@ -238,7 +294,7 @@ export function extrairHashDedup(urlStr: string, tituloFallback = ""): string {
 
   // Mercado Livre MLB ID
   if (loja === "mercadolivre") {
-    const m = urlStr.match(/(MLB-?\d{7,14})/i);
+    const m = urlStr.match(/(MLBU\d{7,14}|MLB-?\d{7,14})/i);
     if (m) return `mercadolivre:${m[1].replace("-", "").toUpperCase()}`;
   }
 
@@ -246,7 +302,7 @@ export function extrairHashDedup(urlStr: string, tituloFallback = ""): string {
   if (loja === "shopee") {
     const m =
       urlStr.match(/-i\.(\d+)\.(\d+)/) ||
-      urlStr.match(/\/(?:product|opaanlp)\/(\d+)\/(\d+)/);
+      urlStr.match(/\/product\/(\d+)\/(\d+)/);
     if (m) return `shopee:${m[2]}`;
   }
 
@@ -315,17 +371,32 @@ export function lerTagMercadoLivre(valor?: string | null): {
     } catch {
       /* segue vazio */
     }
-  } else if (!/^https?:\/\//i.test(limpa) && limpa.includes(":")) {
+  } else if (limpa.includes(":")) {
     const partes = limpa.split(":").map((x) => x.trim()).filter(Boolean);
     if (partes[0]?.toLowerCase() === "matt") partes.shift();
     word = partes[0] || "";
     tool = partes[1] || "";
   } else if (/^\d+$/.test(limpa)) {
     tool = limpa;
-  } else if (!/^https?:\/\//i.test(limpa)) {
+  } else {
     word = limpa;
   }
+  // Link colado no lugar da tag (ex.: a vitrine .../social/perfil) virava matt_word=https:
+  // so vale usuario de afiliado de verdade e ID numerico.
+  if (!/^[A-Za-z0-9._-]{2,60}$/.test(word)) word = "";
+  if (!/^\d{3,20}$/.test(tool)) tool = "";
   return { word, tool, completa: Boolean(word && tool) };
+}
+
+/** Mensagem pro usuario quando o que ele colou nao serve como tag do Mercado Livre (null = ok). */
+export function erroTagMercadoLivre(valor?: string | null): string | null {
+  const bruto = (valor || "").trim();
+  if (!bruto || !tagValida(bruto)) return null;
+  if (lerTagMercadoLivre(bruto).completa) return null;
+  if (/\/social\//i.test(bruto) && !/matt_(word|tool)=/i.test(bruto)) {
+    return "Esse é o link da sua vitrine do Mercado Livre, não a sua tag. No Gerador de Links do ML, gere o link de um produto, abra e cole aqui a URL longa (com matt_word= e matt_tool=), ou digite usuario:ID.";
+  }
+  return "Tag do Mercado Livre incompleta ou inválida. Precisa do usuário (matt_word) e do ID numérico (matt_tool): cole a URL longa do Gerador de Links ou digite usuario:ID.";
 }
 
 /** Formato salvo no banco: "usuario:id". */
@@ -336,30 +407,22 @@ export function normalizarTagMercadoLivre(valor?: string | null): string {
 }
 
 export function converterLinkAfiliado(
-  urlExpandidaRaw: string,
+  urlExpandida: string,
   marca: Pick<
     Marca,
     "amazon_tag" | "shopee_id" | "mercadolivre_tag" | "aliexpress_id" | "awin_id"
   >
 ): { urlAfiliado: string; loja: LojaDetectada; convertido: boolean } {
-  const urlExpandida = desembrulharParametroDestino(urlExpandidaRaw.trim());
   const loja = detectarLoja(urlExpandida);
 
   try {
     const u = new URL(urlExpandida);
 
-    // Limpa parametros de rastreio de terceiros (Amazon, ML, Shopee, AliExpress, Ads)
+    // Limpa parametros de rastreio de terceiros
     const remover = [
       "tag",
-      "tb_target",
       "ref",
       "ref_",
-      "linkCode",
-      "linkId",
-      "camp",
-      "creative",
-      "creativeASIN",
-      "ascsubtag",
       "utm_source",
       "utm_medium",
       "utm_campaign",
@@ -367,34 +430,33 @@ export function converterLinkAfiliado(
       "utm_term",
       "fbclid",
       "gclid",
-      "yclid",
       "matt_tool",
       "matt_word",
-      "matt_tracing_id",
-      "matt_event_ts",
-      "matt_d2id",
-      "_from_social_feed",
-      "btn_type",
-      "btn_ref",
-      "forceInApp",
-      "reco_item_pos",
-      "sid",
-      "wid",
-      "mmp_pid",
-      "uls_trackid",
       "af_siteid",
-      "af_click_lookback",
-      "smtt",
-      "sp_atk",
-      "xptdk",
-      "aff_short_key",
       "aff_fcid",
       "aff_fsk",
       "aff_platform",
-      "aff_trace_key",
-      "terminal_id",
-      "afSmartRedirect",
       "sk",
+      // Amazon (link de outro afiliado)
+      "linkCode",
+      "linkId",
+      "ascsubtag",
+      "btn_type",
+      "btn_ref",
+      "creative",
+      "creativeASIN",
+      "camp",
+      // Shopee (link de outro afiliado)
+      "mmp_pid",
+      "uls_trackid",
+      "sp_atk",
+      "xptdk",
+      "af_sub_siteid",
+      "af_click_lookback",
+      // Mercado Livre
+      "forceInApp",
+      "matt_event_ts",
+      "matt_d2id",
     ];
     for (const p of remover) u.searchParams.delete(p);
 
@@ -404,66 +466,28 @@ export function converterLinkAfiliado(
     const ali = tagValida(marca.aliexpress_id);
     const awin = tagValida(marca.awin_id);
 
-    if (loja === "amazon") {
+    if (loja === "amazon" && amz) {
       const m = urlExpandida.match(/(?:\/dp\/|\/gp\/product\/)([A-Z0-9]{10})/i);
-      if (m) {
-        const urlBase = `https://www.amazon.com.br/dp/${m[1].toUpperCase()}`;
-        return {
-          urlAfiliado: amz ? `${urlBase}?tag=${encodeURIComponent(amz)}` : urlBase,
-          loja,
-          convertido: Boolean(amz),
-        };
-      }
-      if (amz) {
-        u.searchParams.set("tag", amz);
-        return { urlAfiliado: u.toString(), loja, convertido: true };
-      }
+      const urlLimpa = m
+        ? `https://www.amazon.com.br/dp/${m[1].toUpperCase()}?tag=${encodeURIComponent(amz)}`
+        : (() => {
+            u.searchParams.set("tag", amz);
+            return u.toString();
+          })();
+      return { urlAfiliado: urlLimpa, loja, convertido: true };
     }
 
     if (loja === "mercadolivre" && ml) {
       const t = lerTagMercadoLivre(ml);
-      // Nunca troca o username em /social/<outro>/lists/<uuid>, pois a lista pertence a outra conta e da 404!
-      if (/^\/social\//i.test(u.pathname)) {
-        u.pathname = "/cupons";
-      }
-      // Encurta URLs gigantes de catalogo (/nome-enorme-do-produto/p/MLB123456) para /p/MLB123456 limpo
-      const pMlb = u.pathname.match(/\/p\/(MLB\d+)/i);
-      if (pMlb?.[1]) {
-        const limpaMl = new URL(`https://www.mercadolivre.com.br/p/${pMlb[1].toUpperCase()}`);
-        if (t.word) limpaMl.searchParams.set("matt_word", t.word);
-        if (t.tool) limpaMl.searchParams.set("matt_tool", t.tool);
-        return { urlAfiliado: limpaMl.toString(), loja, convertido: t.completa };
-      }
       if (t.word) u.searchParams.set("matt_word", t.word);
       if (t.tool) u.searchParams.set("matt_tool", t.tool);
       return { urlAfiliado: u.toString(), loja, convertido: t.completa };
     }
 
-    if (loja === "shopee") {
-      // Bloqueia links de central de cupons ou busca generica da Shopee — nunca converte como oferta afiliada!
-      if (/shopee\.com\.br\/(?:m\/|cupons\b|search\b)/i.test(urlExpandida) || /^https?:\/\/s\.shopee\.com\.br\//i.test(urlExpandida)) {
-        return { urlAfiliado: u.toString(), loja, convertido: false };
-      }
-      if (shp) {
-        const shpNorm = shp.replace(/^an_/i, "");
-        const mShopee =
-          urlExpandida.match(/-i\.(\d+)\.(\d+)/) ||
-          urlExpandida.match(/\/(?:product|opaanlp)\/(\d+)\/(\d+)/);
-        if (mShopee) {
-          return {
-            urlAfiliado: `https://shopee.com.br/product/${mShopee[1]}/${mShopee[2]}?utm_source=${encodeURIComponent(
-              `an_${shpNorm}`
-            )}&utm_medium=affiliates&mmp_pid=${encodeURIComponent(`an_${shpNorm}`)}&utm_campaign=id_achatudo`,
-            loja,
-            convertido: true,
-          };
-        }
-        u.searchParams.set("utm_source", `an_${shpNorm}`);
-        u.searchParams.set("utm_medium", "affiliates");
-        u.searchParams.set("mmp_pid", `an_${shpNorm}`);
-        u.searchParams.set("utm_campaign", "id_achatudo");
-        return { urlAfiliado: u.toString(), loja, convertido: true };
-      }
+    if (loja === "shopee" && shp) {
+      u.searchParams.set("utm_source", `an_${shp}`);
+      u.searchParams.set("utm_medium", "affiliates");
+      return { urlAfiliado: u.toString(), loja, convertido: true };
     }
 
     // AliExpress Portals: a chave da conta (aff_short_key) vai no deep link oficial
@@ -480,33 +504,17 @@ export function converterLinkAfiliado(
       };
     }
 
-    // Awin: o link ja traz o ID da loja (awinmid) ou aponta direto para loja parceira Awin.
+    // Awin: o link ja traz o ID da loja (awinmid). Mantem a loja e troca so o
+    // afiliado (awinaffid) pelo seu Publisher ID.
     if (awin && loja === "awin") {
       const awinOriginal = new URL(urlExpandida);
-      const hostAwin = awinOriginal.hostname.toLowerCase();
       const mid = awinOriginal.searchParams.get("awinmid") || awinOriginal.searchParams.get("mid");
       const destino = awinOriginal.searchParams.get("ued") || awinOriginal.searchParams.get("p");
-      if (mid && destino && /awin1\.com$/i.test(hostAwin)) {
+      if (mid && destino && /awin1\.com$/i.test(awinOriginal.hostname)) {
         return {
           urlAfiliado: `https://www.awin1.com/cread.php?awinmid=${encodeURIComponent(
             mid
           )}&awinaffid=${encodeURIComponent(awin)}&ued=${encodeURIComponent(destino)}`,
-          loja,
-          convertido: true,
-        };
-      }
-      const AWIN_MIDS: Array<[RegExp, string]> = [
-        [/magazineluiza\.com\.br|magalu\.com/i, "17629"],
-        [/kabum\.com\.br/i, "17729"],
-        [/nike\.com\.br/i, "17652"],
-        [/netshoes\.com\.br/i, "17698"],
-      ];
-      const parMid = AWIN_MIDS.find(([re]) => re.test(hostAwin))?.[1];
-      if (parMid) {
-        return {
-          urlAfiliado: `https://www.awin1.com/cread.php?awinmid=${parMid}&awinaffid=${encodeURIComponent(
-            awin
-          )}&ued=${encodeURIComponent(u.toString())}`,
           loja,
           convertido: true,
         };
@@ -520,9 +528,70 @@ export function converterLinkAfiliado(
   }
 }
 
+/** Links curtos da Shopee: a comissao vai para quem GEROU o link, e nao da pra saber quem foi so pelo endereco. */
+export function linkCurtoShopee(url: string): boolean {
+  try {
+    return /(^|\.)(s\.shopee\.com\.br|shope\.ee|shp\.ee)$/i.test(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * O link carrega a SUA tag? Confere o parametro de cada loja contra o que esta salvo na marca.
+ * Link curto s.shopee.com.br so conta quando a API oficial da Shopee esta ligada e o link original
+ * da oferta e o produto (expandido): ai foi a sua API que gerou o link curto, com a sua conta.
+ */
+export function linkComTagDoUsuario(
+  url: string | null | undefined,
+  marca: Pick<Marca, "amazon_tag" | "shopee_id" | "mercadolivre_tag" | "aliexpress_id"> | null | undefined,
+  opcoes: { shopeeApiAtiva: boolean; urlOriginal?: string | null }
+): boolean {
+  if (!url || !marca) return false;
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  const loja = detectarLoja(url);
+
+  if (loja === "amazon") {
+    const tag = tagValida(marca.amazon_tag);
+    return Boolean(tag) && u.searchParams.get("tag") === tag;
+  }
+  if (loja === "mercadolivre") {
+    const t = lerTagMercadoLivre(marca.mercadolivre_tag);
+    return t.completa && u.searchParams.get("matt_word") === t.word && u.searchParams.get("matt_tool") === t.tool;
+  }
+  if (loja === "shopee") {
+    if (linkCurtoShopee(url)) {
+      // Aceito so se a API oficial esta ligada E o produto original foi aberto (nao e o link curto de terceiro)
+      const original = (opcoes.urlOriginal || "").trim();
+      return (
+        opcoes.shopeeApiAtiva &&
+        /^s\.shopee\.com\.br$/i.test(u.hostname) &&
+        detectarLoja(original) === "shopee" &&
+        !linkCurtoShopee(original)
+      );
+    }
+    const id = tagValida(marca.shopee_id);
+    return Boolean(id) && u.searchParams.get("utm_source") === `an_${id}`;
+  }
+  if (loja === "aliexpress") {
+    const id = tagValida(marca.aliexpress_id);
+    return (
+      Boolean(id) &&
+      u.hostname === "s.click.aliexpress.com" &&
+      u.searchParams.get("aff_short_key") === id
+    );
+  }
+  return false;
+}
+
+/** Criar o formatador e a parte lenta: um so serve para todos os precos. */
+const REAIS = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
+
 export function formatarMoeda(valor: number): string {
-  return new Intl.NumberFormat("pt-BR", {
-    style: "currency",
-    currency: "BRL",
-  }).format(valor);
+  return REAIS.format(valor);
 }

@@ -1,13 +1,13 @@
-import { comContextoUsuario } from "@/lib/auth";
 import { NextResponse } from "next/server";
+import { lerCorpo } from "@/lib/corpo";
 import { getDb } from "@/lib/db";
 import { getDbV3 } from "@/lib/db-v3";
 import { getDbV4 } from "@/lib/db-v4";
 
 export const dynamic = "force-dynamic";
 
-async function _POST(req: Request) {
-  const body = (await req.json().catch(() => ({}))) as { escopo?: string };
+export async function POST(req: Request) {
+  const body = await lerCorpo<{ escopo?: string }>(req, "escopo");
   const escopo = body.escopo || "exemplos";
   const db = getDb();
   getDbV3();
@@ -25,12 +25,7 @@ async function _POST(req: Request) {
   }
   if (escopo === "ofertas_fila") {
     db.prepare("DELETE FROM ofertas").run();
-    db.prepare("DELETE FROM automacao_log").run();
   }
 
   return NextResponse.json({ ok: true, escopo });
-}
-
-export async function POST(...args: Parameters<typeof _POST>) {
-  return comContextoUsuario(() => _POST(...args));
 }

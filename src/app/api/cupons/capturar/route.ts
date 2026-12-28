@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
-import { userDbStorage } from "@/lib/db";
+import { lerCorpo } from "@/lib/corpo";
 import { registrarCupomAutomatico } from "@/lib/scraper-og";
+import { pareceCodigoCupom } from "@/lib/parser";
 
 export const dynamic = "force-dynamic";
 
@@ -46,7 +47,7 @@ function extrairCodigoCupom(texto: string): string | null {
   const explicito = semUrls.match(
     /(?:cupom|c[oó]digo|use(?:\s+o\s+cupom)?|aplique)[:\s*`"'#-]+([A-Z0-9_-]{3,22})\b/i
   );
-  if (explicito?.[1] && !IGNORAR.has(explicito[1].toUpperCase())) {
+  if (explicito?.[1] && !IGNORAR.has(explicito[1].toUpperCase()) && pareceCodigoCupom(explicito[1])) {
     return explicito[1].toUpperCase();
   }
 
@@ -66,25 +67,22 @@ function extrairCodigoCupom(texto: string): string | null {
 }
 
 export async function POST(req: Request) {
-  const uidInterno = (req.headers.get("x-usuario-id") || "").trim() || null;
-  return userDbStorage.run(uidInterno, async () => {
-    const body = (await req.json().catch(() => ({}))) as {
-      texto?: string;
-      origem_label?: string;
-    };
-    const texto = (body.texto || "").trim();
-    if (!texto) return NextResponse.json({ ignorado: true }, { status: 400 });
+  const body = await lerCorpo<{
+    texto?: string;
+    origem_label?: string;
+  }>(req, "texto", "origem_label");
+  const texto = (body.texto || "").trim();
+  if (!texto) return NextResponse.json({ ignorado: true }, { status: 400 });
 
-    const codigo = extrairCodigoCupom(texto);
-    if (!codigo) {
-      return NextResponse.json({ ignorado: true, motivo: "Nenhum codigo de cupom encontrado." });
-    }
+  const codigo = extrairCodigoCupom(texto);
+  if (!codigo) {
+    return NextResponse.json({ ignorado: true, motivo: "Nenhum codigo de cupom encontrado." });
+  }
 
-    const loja = detectarLojaTexto(texto);
-    const origem = (body.origem_label || "Grupo WhatsApp").trim();
-    const resumo = texto.replace(/https?:\/\/\S+/gi, "").replace(/\s+/g, " ").trim().slice(0, 80);
-    registrarCupomAutomatico(codigo, loja, `[${origem}] ${resumo || "Cupom capturado"}`);
+  const loja = detectarLojaTexto(texto);
+  const origem = (body.origem_label || "Grupo WhatsApp").trim();
+  const resumo = texto.replace(/https?:\/\/\S+/gi, "").replace(/\s+/g, " ").trim().slice(0, 80);
+  registrarCupomAutomatico(codigo, loja, `[${origem}] ${resumo || "Cupom capturado"}`);
 
-    return NextResponse.json({ ok: true, codigo, loja, origem }, { status: 201 });
-  });
+  return NextResponse.json({ ok: true, codigo, loja, origem }, { status: 201 });
 }

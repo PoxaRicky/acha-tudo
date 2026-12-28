@@ -1,8 +1,10 @@
-import { comContextoUsuario } from "@/lib/auth";
 import { NextResponse } from "next/server";
+import { lerCorpo } from "@/lib/corpo";
 import { getConfigOperacao } from "@/lib/db";
 import { getDbV3, type Cupom } from "@/lib/db-v3";
 import { lerPadraoCupom, resolverLinksLojasComAfiliado } from "@/lib/cupom-padrao-server";
+import { cabecalhosWhatsapp } from "@/lib/segredo-interno";
+import { MSG_MODO_TESTE } from "@/lib/disparador";
 
 export const dynamic = "force-dynamic";
 
@@ -20,7 +22,7 @@ const NOMES_LOJAS: Record<string, string> = {
 // Trava simples anti-duplo-clique/reenvio (8 segundos por cupom + destino)
 const enviosRecentes = new Map<string, number>();
 
-async function _POST(
+export async function POST(
   req: Request,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -31,15 +33,15 @@ async function _POST(
     return NextResponse.json({ erro: "Cupom nao encontrado." }, { status: 404 });
   }
 
-  const body = (await req.json().catch(() => ({}))) as {
+  const body = await lerCorpo<{
     destinos?: string[];
     imagem_base64?: string;
     mensagem_custom?: string;
     link_cupom?: string;
-  };
+  }>(req, "imagem_base64", "mensagem_custom", "link_cupom");
 
   const destinos = Array.from(
-    new Set((body.destinos || []).map((d) => d.trim()).filter(Boolean))
+    new Set((Array.isArray(body.destinos) ? body.destinos : []).map((d) => String(d).trim()).filter(Boolean))
   );
   if (destinos.length === 0) {
     return NextResponse.json(
@@ -80,6 +82,18 @@ async function _POST(
       .replace(/\n{3,}/g, "\n\n")
       .trim();
 
+  if (cfg.modo_teste) {
+    return NextResponse.json({
+      ok: true,
+      simulado: true,
+      detalhe: MSG_MODO_TESTE,
+      mensagem: texto,
+      enviados: destinos.length,
+      total: destinos.length,
+      resultados: destinos.map((destino) => ({ destino, ok: true })),
+    });
+  }
+
   const agora = Date.now();
   const resultados: { destino: string; ok: boolean; erro?: string; ignorado_duplicado?: boolean }[] = [];
 
@@ -94,8 +108,9 @@ async function _POST(
 
     try {
       const res = await fetch(`${WA_URL}/enviar`, {
+        signal: AbortSignal.timeout(100_000),
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...cabecalhosWhatsapp() },
         body: JSON.stringify({
           destino,
           texto,
@@ -125,8 +140,4 @@ async function _POST(
     total: destinos.length,
     resultados,
   });
-}
-
-export async function POST(...args: Parameters<typeof _POST>) {
-  return comContextoUsuario(() => _POST(...args));
 }

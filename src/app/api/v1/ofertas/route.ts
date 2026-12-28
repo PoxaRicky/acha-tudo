@@ -1,122 +1,50 @@
 import { NextResponse } from "next/server";
-import { gerarId, userDbStorage, type Marca } from "@/lib/db";
+import { alcanca, entrarNaApi } from "@/lib/api-tokens";
+import { lerCorpo } from "@/lib/corpo";
+import { criarOferta } from "@/lib/criar-oferta";
 import { getDbV4 } from "@/lib/db-v4";
-import { parsearTextoOferta } from "@/lib/parser";
-import { jaExisteRecente } from "@/lib/coletor";
 import { dispararOferta } from "@/lib/disparador";
-import { registrarCupomAutomatico } from "@/lib/scraper-og";
-import { registrarPrecoHistorico } from "@/lib/db-v3";
-import { autenticarApiV1 } from "@/lib/api-tokens";
+import { oQueEstaSeguro } from "@/lib/pausas";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: Request) {
-  if (!autenticarApiV1(req).ok) {
-    return NextResponse.json({ erro: "Token de API invalido ou ausente. Envie Authorization: Bearer po_live_..." }, { status: 401 });
-  }
+  const acesso = entrarNaApi(req, "ler");
+  if (acesso instanceof Response) return acesso;
   const db = getDbV4();
   const ofertas = db.prepare("SELECT * FROM ofertas ORDER BY criado_em DESC LIMIT 50").all();
   return NextResponse.json({ ofertas });
 }
 
 export async function POST(req: Request) {
-  if (!autenticarApiV1(req).ok) {
-    return NextResponse.json({ erro: "Token de API invalido ou ausente. Envie Authorization: Bearer po_live_..." }, { status: 401 });
-  }
-  const uidInterno =
-    req.headers.get("x-pega-interno") === "1"
-      ? (req.headers.get("x-usuario-id") || "").trim() || null
-      : null;
-
-  return userDbStorage.run(uidInterno, async () => {
-  const db = getDbV4();
-  const body = (await req.json()) as {
+  const acesso = entrarNaApi(req, "fila");
+  if (acesso instanceof Response) return acesso;
+  const body = await lerCorpo<{
     texto?: string;
     marca_id?: string;
     disparar?: boolean;
     origem_label?: string;
     imagem_url?: string;
     criado_em?: string;
-  };
+  }>(req, "texto", "marca_id", "origem_label", "imagem_url", "criado_em");
+  if (!body.texto?.trim()) return NextResponse.json({ erro: "Campo texto obrigatorio." }, { status: 400 });
+  if (body.disparar && !alcanca(acesso.nivel, "enviar")) return NextResponse.json({ erro: "Essa chave não pode enviar." }, { status: 403 });
 
-  if (!body.texto?.trim()) {
-    return NextResponse.json({ erro: "Campo texto obrigatorio." }, { status: 400 });
-  }
-
-  const marca = (
-    body.marca_id
-      ? db.prepare("SELECT * FROM marcas WHERE id = ?").get(body.marca_id)
-      : db.prepare("SELECT * FROM marcas ORDER BY criado_em ASC LIMIT 1").get()
-  ) as Marca | undefined;
-
-  if (!marca) {
+  const r = await criarOferta({
+    texto: body.texto,
+    marcaId: body.marca_id,
+    fonteId: "api_v1",
+    origem: (body.origem_label || "").trim() || "API / Extensao",
+    imagem: body.imagem_url,
+    criadoEm: body.criado_em,
+    aprovada: Boolean(body.disparar),
+  });
+  if ("erro" in r) {
+    if (r.erro === "repetida") return NextResponse.json({ duplicada: true, parseada: r.parseada }, { status: 409 });
     return NextResponse.json({ erro: "Marca nao encontrada." }, { status: 404 });
   }
-
-  // Fast-path: evita disparar requisicoes externas em parsearTextoOferta se o mesmo texto ja entrou recentemente!
-  const textoTrim = body.texto.trim();
-  const jaTemTextoIgual = db
-    .prepare("SELECT id FROM ofertas WHERE texto_original = ? AND criado_em >= ? LIMIT 1")
-    .get(textoTrim, new Date(Date.now() - 24 * 3600_000).toISOString());
-  if (jaTemTextoIgual) {
-    return NextResponse.json({ duplicada: true }, { status: 409 });
-  }
-
-  const parseada = await parsearTextoOferta(body.texto, marca);
-  if (jaExisteRecente(parseada.hash_dedup, parseada.titulo, parseada.url_original)) {
-    return NextResponse.json({ duplicada: true, parseada }, { status: 409 });
-  }
-  if (
-    parseada.loja === "shopee" &&
-    (/shopee\.com\.br\/(?:m\/|cupons\b|search\b)/i.test(parseada.url_original) ||
-      /^https?:\/\/s\.shopee\.com\.br\//i.test(parseada.url_original))
-  ) {
-    return NextResponse.json({ ignorada: true, motivo: "Link de cupom/busca generica da Shopee." }, { status: 422 });
-  }
-
-  const id = gerarId("ofr");
-  const origemLabel = (body.origem_label || "").trim() || "API / Extensao";
-  const imagem = (body.imagem_url || "").trim() || parseada.imagem_url;
-  const statusInicial = body.disparar ? "aprovada" : "nova";
-
-  const agoraIso = new Date().toISOString();
-  const criadoEm =
-    body.criado_em && !Number.isNaN(Date.parse(body.criado_em))
-      ? new Date(body.criado_em).toISOString()
-      : agoraIso;
-  const aprovadaEm = statusInicial === "aprovada" ? agoraIso : "";
-
-  db.prepare(`
-    INSERT INTO ofertas (
-      id, marca_id, fonte_id, titulo, loja, preco, preco_antigo, desconto_pct,
-      cupom, url_original, url_afiliado, imagem_url, hash_dedup, status,
-      cliques, exemplo, texto_original, origem_label, criado_em, captada_em, aprovada_em, enviada_em
-    ) VALUES (?, ?, 'api_v1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?, NULL)
-  `).run(
-    id,
-    marca.id,
-    parseada.titulo,
-    parseada.loja,
-    parseada.preco,
-    parseada.preco_antigo,
-    parseada.desconto_pct,
-    parseada.cupom,
-    parseada.url_original,
-    parseada.url_afiliado,
-    imagem,
-    parseada.hash_dedup,
-    statusInicial,
-    body.texto.trim(),
-    origemLabel,
-    criadoEm,
-    agoraIso,
-    aprovadaEm
-  );
-
-  if (parseada.cupom) registrarCupomAutomatico(parseada.cupom, parseada.loja, parseada.titulo);
-  registrarPrecoHistorico(parseada.hash_dedup, parseada.preco);
-  const disparo = body.disparar ? await dispararOferta(id) : null;
-  const oferta = db.prepare("SELECT * FROM ofertas WHERE id = ?").get(id);
-  return NextResponse.json({ oferta, disparo }, { status: 201 });
-  });
+  const seguro = acesso.deFora ? oQueEstaSeguro() : null;
+  const preso = seguro && (seguro.tudo || seguro.canais.has("whatsapp") || seguro.lojas.includes(r.oferta.loja));
+  const disparo = !body.disparar ? null : preso ? { ok: false, status: "bloqueado", detalhe: "Os envios estão segurados no painel." } : await dispararOferta(r.oferta.id);
+  return NextResponse.json({ oferta: getDbV4().prepare("SELECT * FROM ofertas WHERE id = ?").get(r.oferta.id), disparo }, { status: 201 });
 }

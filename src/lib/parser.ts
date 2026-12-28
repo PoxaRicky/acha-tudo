@@ -3,13 +3,41 @@ import {
   desencurtarUrl,
   extrairHashDedup,
   formatarMoeda,
+  chegouNaLoja,
   NOMES_LOJAS,
   type LojaDetectada,
 } from "./afiliado";
 import type { Marca } from "./db";
 import { extrairMetadadosUrl } from "./scraper-og";
-import { finalizarLinkAfiliado } from "./shopee-api";
-import { resolverLinkLojaReal } from "./coletor";
+import { finalizarLinkAfiliado, fotoProdutoShopee } from "./shopee-api";
+import { extrairFotoProdutoMercadoLivre } from "./mercado-livre";
+import { extrairPrecos } from "./preco";
+
+export { extrairPrecos };
+
+export function passaFiltroQualidade(
+  dados: { titulo: string; desconto_pct: number | null; imagem_url: string },
+  cfg: { desconto_min_qualidade: number; palavras_proibidas: string; exigir_imagem: boolean }
+): { ok: boolean; motivo?: string } {
+  if (cfg.exigir_imagem && !dados.imagem_url?.trim()) {
+    return { ok: false, motivo: "Sem imagem valida" };
+  }
+  if (cfg.desconto_min_qualidade > 0 && (dados.desconto_pct || 0) < cfg.desconto_min_qualidade) {
+    return { ok: false, motivo: `Desconto abaixo de ${cfg.desconto_min_qualidade}%` };
+  }
+  if (cfg.palavras_proibidas?.trim()) {
+    const tituloLower = (dados.titulo || "").toLowerCase();
+    const termos = cfg.palavras_proibidas
+      .split(",")
+      .map((t) => t.trim().toLowerCase())
+      .filter(Boolean);
+    const achou = termos.find((t) => tituloLower.includes(t));
+    if (achou) {
+      return { ok: false, motivo: `Palavra bloqueada: ${achou}` };
+    }
+  }
+  return { ok: true };
+}
 
 export interface OfertaParseada {
   titulo: string;
@@ -26,139 +54,99 @@ export interface OfertaParseada {
   preview_mensagem: string;
 }
 
-function parseNumeroBR(str: string): number {
-  const limpo = str.replace(/\./g, "").replace(",", ".").replace(/[^\d.]/g, "");
-  const n = Number(limpo);
-  return Number.isFinite(n) ? n : 0;
-}
-
-export function extrairPrecos(texto: string): {
-  preco: number;
-  precoAntigo: number | null;
-  descontoPct: number | null;
-} {
-  // Remove trechos de cashback e frete antes de extrair precos para nao confundir com o valor do produto
-  const textoLimpo = texto
-    .replace(/R\$\s*\d+(?:[.,]\d{1,2})?\s*(?:de\s+)?cashback/gi, " ")
-    .replace(/cashback\s*(?:de\s*)?R\$\s*\d+(?:[.,]\d{1,2})?/gi, " ")
-    .replace(/frete[^.\n]{0,60}:\s*(?:a\s+partir\s+de\s+)?R\$\s*\d+(?:[.,]\d{1,2})?/gi, " ");
-
-  const regex = /R\$\s*(\d{1,3}(?:\.\d{3})*(?:,\d{1,2})?|\d+(?:,\d{1,2})?)/gi;
-  const encontrados: number[] = [];
-  let match: RegExpExecArray | null;
-  while ((match = regex.exec(textoLimpo)) !== null) {
-    const val = parseNumeroBR(match[1]);
-    if (val > 0) encontrados.push(val);
-  }
-
-  if (encontrados.length === 0) {
-    return { preco: 0, precoAntigo: null, descontoPct: null };
-  }
-
-  if (encontrados.length === 1) {
-    return { preco: encontrados[0], precoAntigo: null, descontoPct: null };
-  }
-
-  // Se houver "de R$ X por R$ Y", o maior normalmente e o antigo e o menor o atual
-  const sorted = [...encontrados].sort((a, b) => a - b);
-  const preco = sorted[0];
-  const precoAntigo = sorted[sorted.length - 1];
-  const descontoPct =
-    precoAntigo > preco
-      ? Math.round(((precoAntigo - preco) / precoAntigo) * 100)
-      : null;
-
-  return {
-    preco,
-    precoAntigo: precoAntigo > preco ? precoAntigo : null,
-    descontoPct,
-  };
-}
-
-const PALAVRAS_NAO_CUPOM = new Set([
-  "DE",
-  "POR",
-  "PARA",
-  "COM",
-  "LINK",
-  "LOJA",
-  "OFERTA",
-  "GRATIS",
-  "EXCLUSIVO",
-  "MEMBROS",
-  "PRIME",
-  "APLICAR",
-  "ATIVAR",
-  "RESGATAR",
-  "DESCONTO",
-  "PARCELADO",
-  "PRODUTOS",
-  "SELECIONADOS",
-  "OFICIAL",
-  "AQUI",
-  "HOJE",
+/** Palavras que aparecem depois de "cupom"/"codigo" e nunca sao o codigo. */
+const NAO_E_CUPOM = new Set([
+  "DE", "DO", "DA", "POR", "PARA", "COM", "LINK", "LOJA", "OFERTA", "GRATIS", "ABAIXO", "ACIMA", "AQUI",
+  "AGORA", "HOJE", "NO", "NA", "EXCLUSIVO", "EXCLUSIVA", "PROMOCIONAL", "DESCONTO", "DISPONIVEL", "VALIDO",
+  "ATIVO", "APLICADO", "AUTOMATICO", "CARRINHO", "SITE", "APP", "PAGINA", "PRODUTO", "FRETE", "CUPOM",
+  "CUPONS", "CODIGO", "NOVO", "NOVA", "SECRETO", "SECRETA", "ESPECIAL", "MELI", "SHOPEE", "AMAZON",
 ]);
+
+/**
+ * O texto capturado tem cara de codigo de cupom? Codigo de verdade e escrito em maiusculas ou tem
+ * numero (MELI20, VALE10). "use o cupom abaixo" nao vira o cupom ABAIXO.
+ */
+export function pareceCodigoCupom(bruto: string): boolean {
+  const c = (bruto || "").trim();
+  if (c.length < 4 || c.length > 22) return false;
+  if (!/^[A-Za-z0-9_-]+$/.test(c)) return false;
+  if (NAO_E_CUPOM.has(c.toUpperCase())) return false;
+  return /\d/.test(c) || c === c.toUpperCase();
+}
 
 export function extrairCupom(texto: string): string {
   const semUrls = texto.replace(/https?:\/\/\S+/gi, " ");
   const padroes = [
-    /\b(?:cupom|c[oó]digo|use\s+o\s+cupom|aplique|aplicar)\s*[:\-]\s*[*_~`"'\s]*([A-Za-z0-9]{4,22})\b/i,
-    /\b(?:cupom|c[oó]digo|use\s+o\s+cupom)\s+[*_~`"']+([A-Z0-9]{4,22})[*_~`"']*/,
-    /\b(?:cupom|c[oó]digo)\s+([A-Z0-9]{5,22})\b/,
-    /🏷️?\s*[*_~`"']*([A-Z0-9]{5,20})\b/,
+    /\b(?:cupom|c[oó]digo|use\s+o\s+cupom|aplicar)\s*[:\-]?\s*[`"'*]?([A-Za-z0-9_-]{4,22})[`"'*]?/gi,
+    /🏷️?\s*(?:cupom:?\s*)?[`*]?([A-Z0-9]{5,18})\b/g,
   ];
   for (const r of padroes) {
-    const m = semUrls.match(r);
-    if (m && m[1]) {
-      const cod = m[1].toUpperCase();
-      if (!PALAVRAS_NAO_CUPOM.has(cod)) {
-        return cod;
-      }
+    for (const m of semUrls.matchAll(r)) {
+      if (m[1] && pareceCodigoCupom(m[1])) return m[1].toUpperCase();
     }
+  }
+  // Falou de cupom e tem um codigo em maiusculas com numero na mensagem (ex.: "codigo promocional VALE10")
+  if (/\b(?:cupom|c[oó]digo)\b/i.test(semUrls)) {
+    const m = semUrls.match(/\b([A-Z]{2,}\d+[A-Z0-9]*)\b/);
+    if (m && pareceCodigoCupom(m[1])) return m[1];
   }
   return "";
 }
 
-export function extrairUrl(texto: string): string {
-  const linhas = texto.split(/\r?\n/);
-  const encontradas: Array<{ url: string; contexto: string }> = [];
+/** Links que nunca sao da oferta: convite de grupo, rede social, etc. */
+const HOST_NAO_E_OFERTA =
+  /(^|\.)(chat\.whatsapp\.com|wa\.me|whatsapp\.com|t\.me|telegram\.me|instagram\.com|facebook\.com|fb\.me|youtube\.com|youtu\.be|tiktok\.com|twitter\.com|x\.com|linktr\.ee|discord\.gg)$/i;
 
-  for (let i = 0; i < linhas.length; i++) {
-    const l = linhas[i]!;
-    const anterior = i > 0 ? linhas[i - 1]! : "";
-    const ctx = `${anterior} ${l}`.toLowerCase();
+function limparFimDoLink(u: string): string {
+  return u.replace(/[.,;:!?*_~'"”’)\]]+$/, "");
+}
 
-    const matchesHttp = l.match(/https?:\/\/[^\s<>()]+/gi) || [];
-    for (const m of matchesHttp) {
-      encontradas.push({ url: m.replace(/[.,;!?]+$/, ""), contexto: ctx });
-    }
-    if (matchesHttp.length === 0) {
-      const semHttp = l.match(
-        /\b(?:meli\.la|amzn\.to|a\.co|link\.amazon|amzlinks\.in|shope\.ee|s\.shopee\.com\.br|mercadolivre\.com(?:\.br)?\/sec|(?:www\.|produto\.)?mercadolivre\.com\.br|(?:www\.)?amazon\.com\.br|(?:www\.)?shopee\.com\.br|s\.click\.aliexpress\.com|(?:www\.)?magazineluiza\.com\.br|(?:www\.)?kabum\.com\.br)\/[^\s<>()]+/i
-      );
-      if (semHttp) {
-        encontradas.push({ url: `https://${semHttp[0].replace(/[.,;!?]+$/, "")}`, contexto: ctx });
-      }
-    }
+/** Todos os links da mensagem, na ordem, sem convite de grupo/rede social. Aceita link sem "https://". */
+export function extrairUrls(texto: string): string[] {
+  const achados: Array<{ pos: number; url: string }> = [];
+  for (const m of texto.matchAll(/https?:\/\/[^\s<>()]+/gi)) {
+    achados.push({ pos: m.index ?? 0, url: limparFimDoLink(m[0]) });
   }
+  // Grupo de WhatsApp costuma mandar o link sem "https://" (ex.: amzn.to/xyz, link.amazon/abc, meli.la/abc)
+  const semEsquema =
+    /(?:^|[\s(*_~])((?:[a-z0-9-]+\.)*(?:amzn\.[a-z]{2,3}|a\.co|[a-z0-9-]+\.amazon|amazon\.com(?:\.br)?|meli\.la|mercadoli[vb]re\.com(?:\.br)?|shopee\.com\.br|shope\.ee|shp\.ee|aliexpress\.com|bit\.ly|tinyurl\.com|cutt\.ly|tidd\.ly)\/[^\s<>()]+)/gi;
+  for (const m of texto.matchAll(semEsquema)) {
+    if (/https?:\/\/$/i.test(texto.slice(0, (m.index ?? 0) + m[0].indexOf(m[1])))) continue;
+    achados.push({ pos: m.index ?? 0, url: `https://${limparFimDoLink(m[1])}` });
+  }
+  const vistos = new Set<string>();
+  return achados
+    .sort((a, b) => a.pos - b.pos)
+    .map((a) => a.url)
+    .filter((u) => {
+      let host = "";
+      try {
+        host = new URL(u).hostname;
+      } catch {
+        return false;
+      }
+      if (HOST_NAO_E_OFERTA.test(host) || vistos.has(u)) return false;
+      vistos.add(u);
+      return true;
+    });
+}
 
-  if (encontradas.length === 0) return "";
-  if (encontradas.length === 1) return encontradas[0]!.url;
-
-  // Quando a mensagem traz 2+ links (ex: "1 - Resgate o cupom aqui" + "2 - Loja oficial"), prefere o link do produto (sem "resgate/cupom")
-  const deProduto = encontradas.filter(
-    (x) =>
-      !/resgat[ea]|pegue\s+o\s+cupom|ative\s+o\s+cupom|cupom\s+aqui|outros?\s+cupons?|todos?\s+os?\s+cupons?|\/m\/|\/cupons\b/i.test(
-        x.contexto
-      ) && !/\/m\/|\/cupons\b/i.test(x.url)
-  );
-  return (deProduto[deProduto.length - 1] || encontradas[encontradas.length - 1])!.url;
+/** Abre os links da mensagem (ate 4) e fica com o primeiro que chega numa loja oficial. */
+export async function urlDaLojaNaMensagem(texto: string): Promise<{ encontrada: string; expandida: string }> {
+  const urls = extrairUrls(texto).slice(0, 4);
+  let primeiro = { encontrada: urls[0] || "", expandida: "" };
+  for (const u of urls) {
+    const exp = await desencurtarUrl(u);
+    if (!primeiro.expandida) primeiro = { encontrada: u, expandida: exp };
+    if (chegouNaLoja(exp)) return { encontrada: u, expandida: exp };
+  }
+  return primeiro;
 }
 
 export function limparTituloOferta(raw: string): string {
   return (raw || "")
     .replace(/[\uFE0F\u200D]/g, "")
-    .replace(/[\u{1F100}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, "")
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, "")
     .replace(/[*_~`]/g, "")
     .replace(/^[\s•\-–—|\]>]+|[\s•\-–—|\[]+$/g, "")
     .replace(/\s+/g, " ")
@@ -190,44 +178,28 @@ function limparUrlPlaceholder(urlStr: string): string {
 }
 
 export function extrairTitulo(texto: string): string {
-  const brutas = texto.split(/\r?\n/);
-  const linhas = brutas
-    .map((raw) => {
-      const limpo = limparTituloOferta(raw.replace(/https?:\/\/\S+/gi, ""));
-      const letras = limpo.replace(/[^A-Za-zÀ-ÿ]/g, "");
-      const maiusculas = letras.replace(/[^A-ZÀ-Ý]/g, "").length;
-      const ehCaixaAlta = letras.length >= 4 && maiusculas / letras.length >= 0.85;
-      return { limpo, ehCaixaAlta };
-    })
-    .filter((x) => x.limpo.length >= 6);
+  const linhas = texto
+    .split(/\r?\n/)
+    .map((l) => limparTituloOferta(l.replace(/https?:\/\/\S+/gi, "")))
+    .filter((l) => l.length >= 6);
 
-  const candidatas = linhas.filter(
-    (x) =>
-      !/^(~?\s*de\s*:?\s*r\$|por\s*:?\s*r\$|r\$|cupom\b|use\s+o\s+cupom|resgate\s+o\s+cupom|^\d+\s*-\s*|compre\s+aqui|link\b|loja\b)/i.test(
-        x.limpo
-      ) && !/:\s*$/.test(x.limpo)
-  );
-
-  const reChamada =
-    /\b(?:corree+|t[aá]\s+dad[ao]|menor\s+(?:valor|pre[cç]o)|boa\s+oportunidade|bugou|imperd[ií]vel|olha\s+ess[ea]|loucura|rel[aâ]mpago|aproveit[ea]m?|caiu\s+muito|pre[cç]o\s+de\s+custo|pre[cç][aã]o)\b/i;
-
-  // Se a 1a linha e chamada em CAIXA ALTA (ex: *CHEGA DE LAVAR LOUCA NA MAO*) e a 2a linha tem o nome real do produto, usa a 2a!
-  const escolhida =
-    (candidatas.length >= 2 &&
-    (candidatas[0]!.ehCaixaAlta || reChamada.test(candidatas[0]!.limpo)) &&
-    !candidatas[1]!.ehCaixaAlta
-      ? candidatas[1]?.limpo
-      : candidatas[0]?.limpo) ||
-    linhas[0]?.limpo ||
+  const candidata =
+    linhas.find(
+      (l) =>
+        !/^(de\s+r\$|por\s+r\$|r\$|cupom|use\s+o\s+cupom|compre\s+aqui|link|loja)/i.test(
+          l
+        )
+    ) ||
+    linhas[0] ||
     "Oferta sem titulo";
 
   // Remove trechos de preco colados no fim da linha
-  const limpa = escolhida
+  const limpa = candidata
     .replace(/\s*(?:de\s+)?R\$\s*[\d.,]+.*$/i, "")
     .replace(/\s*cupom\s*:?.*$/i, "")
     .trim();
 
-  const finalStr = limpa.length >= 4 ? limpa : escolhida;
+  const finalStr = limpa.length >= 4 ? limpa : candidata;
   // Se estiver tudo em caixa alta, normaliza capitalizacao
   if (finalStr === finalStr.toUpperCase() && finalStr.length > 10) {
     return finalStr.charAt(0).toUpperCase() + finalStr.slice(1).toLowerCase();
@@ -235,35 +207,14 @@ export function extrairTitulo(texto: string): string {
   return finalStr.slice(0, 140);
 }
 
-const CHAMADAS_COPY = [
-  "🔥 Oferta verificada",
-  "⚡ Baixou agora",
-  "🏷️ Preço de oportunidade",
-  "✅ Achado do dia",
-];
-
-export function passaFiltroQualidade(
-  dados: { titulo: string; desconto_pct: number | null; imagem_url: string },
-  cfg: { desconto_min_qualidade: number; palavras_proibidas: string; exigir_imagem: boolean }
-): { ok: boolean; motivo?: string } {
-  if (cfg.exigir_imagem && !dados.imagem_url?.trim()) {
-    return { ok: false, motivo: "Sem imagem valida" };
+/** Parcelamento que estava escrito na mensagem e fecha com o preco. Nunca inventa. */
+export function parcelasDaMensagem(texto: string, preco: number): string {
+  for (const m of texto.matchAll(/(\d{1,2})\s*x\s*(?:de\s*)?R\$\s*(\d[\d.]*,\d{2})(\s*sem\s+juros)?/gi)) {
+    const valor = Number(m[2].replace(/\./g, "").replace(",", "."));
+    const total = Number(m[1]) * valor;
+    if (preco > 0 && total >= preco * 0.97 && total <= preco * 1.35) return `${m[1]}x de ${formatarMoeda(valor)}${m[3] ? " sem juros" : ""}`;
   }
-  if (cfg.desconto_min_qualidade > 0 && (dados.desconto_pct || 0) < cfg.desconto_min_qualidade) {
-    return { ok: false, motivo: `Desconto abaixo de ${cfg.desconto_min_qualidade}%` };
-  }
-  if (cfg.palavras_proibidas?.trim()) {
-    const tituloLower = (dados.titulo || "").toLowerCase();
-    const termos = cfg.palavras_proibidas
-      .split(",")
-      .map((t) => t.trim().toLowerCase())
-      .filter(Boolean);
-    const achou = termos.find((t) => tituloLower.includes(t));
-    if (achou) {
-      return { ok: false, motivo: `Palavra bloqueada: ${achou}` };
-    }
-  }
-  return { ok: true };
+  return "";
 }
 
 export function formatarMensagemOferta(
@@ -276,14 +227,10 @@ export function formatarMensagemOferta(
     cupom: string;
     url_afiliado: string;
     imagem_url: string;
+    texto_original?: string;
   },
   template: string,
-  extras?: {
-    marca?: string;
-    vitrine?: string;
-    variarCopy?: boolean;
-    menorPrecoHistorico?: boolean;
-  }
+  extras?: { marca?: string; vitrine?: string }
 ): string {
   const nomeLoja =
     NOMES_LOJAS[(oferta.loja as LojaDetectada) || "outra"] || oferta.loja;
@@ -293,30 +240,20 @@ export function formatarMensagemOferta(
   );
   const economiaVal = temAntigo && oferta.preco_antigo ? oferta.preco_antigo - oferta.preco : 0;
   const economiaFmt = economiaVal > 0 ? formatarMoeda(economiaVal) : "";
-  const parcelasFmt =
-    oferta.preco >= 100 ? `10x de ${formatarMoeda(oferta.preco / 10)} sem juros` : "";
+  const parcelasFmt = parcelasDaMensagem(oferta.texto_original || "", oferta.preco);
 
   let blocoPreco = "";
   if (temAntigo && oferta.preco_antigo) {
-    const desc = oferta.desconto_pct ? ` _(-${oferta.desconto_pct}% OFF)_` : "";
-    blocoPreco = `❌ De ~${formatarMoeda(oferta.preco_antigo)}~\n🔥 *Por ${formatarMoeda(
+    const desc = oferta.desconto_pct ? ` (-${oferta.desconto_pct}%)` : "";
+    blocoPreco = `De ~${formatarMoeda(oferta.preco_antigo)}~ por *${formatarMoeda(
       oferta.preco
     )}*${desc}`;
   } else if (oferta.preco > 0) {
-    blocoPreco = `🔥 *Por ${formatarMoeda(oferta.preco)}*`;
-  }
-  if (extras?.menorPrecoHistorico && blocoPreco) {
-    blocoPreco += "\n📉 *Menor preço registrado!*";
+    blocoPreco = `Por *${formatarMoeda(oferta.preco)}*`;
   }
 
-  const chamada =
-    CHAMADAS_COPY[Math.abs(oferta.titulo.length + Math.round(oferta.preco)) % CHAMADAS_COPY.length];
-
-  const blocoCupom = oferta.cupom ? `🎟️ Cupom: *${oferta.cupom}*` : "";
-  const tituloLimpo = (limparTituloOferta(oferta.titulo) || oferta.titulo)
-    .replace(/[*_~`]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
+  const blocoCupom = oferta.cupom ? `🏷️ Cupom: \`${oferta.cupom}\`` : "";
+  const tituloLimpo = limparTituloOferta(oferta.titulo) || oferta.titulo;
   const linkLimpo = limparUrlPlaceholder(oferta.url_afiliado);
 
   const mapa: Record<string, string> = {
@@ -333,7 +270,6 @@ export function formatarMensagemOferta(
     "{{bloco_cupom}}": blocoCupom,
     "{{marca}}": extras?.marca || "",
     "{{vitrine}}": extras?.vitrine || "",
-    "{{chamada}}": chamada,
   };
 
   // Processa linha por linha: se uma linha continha variaveis opcionais que ficaram vazias, remove a linha inteira para nao deixar lixo visual
@@ -352,67 +288,30 @@ export function formatarMensagemOferta(
     saida.push(substituida.replace(/[ \t]+$/g, ""));
   }
 
-  const textoFinal = saida.join("\n").replace(/\n{3,}/g, "\n\n").trim();
-  if (extras?.variarCopy && !template.includes("{{chamada}}")) {
-    return `${chamada}\n\n${textoFinal}`;
-  }
-  return textoFinal;
+  // O preco sai com espaco comum: com o espaco colado do navegador, o celular pinta o numero como se fosse link
+  return saida.join("\n").replace(/\u00a0/g, " ").replace(/\n{3,}/g, "\n\n").trim();
 }
 
 export async function parsearTextoOferta(
   textoBruto: string,
-  marca: Marca
+  marca: Marca,
+  /** Mensagem copiada de grupo/canal: so vale a foto da pagina do produto (nunca logo ou banner). */
+  exigirFotoDaLoja = false
 ): Promise<OfertaParseada> {
-  const ehUrlCupomShopee = (u: string) =>
-    /shopee\.com\.br\/(?:m\/|cupons\b|search\b)/i.test(u) || /^https?:\/\/s\.shopee\.com\.br\//i.test(u);
-
-  const urlEncontrada = extrairUrl(textoBruto);
-  let urlExpandida = urlEncontrada ? await resolverLinkLojaReal(urlEncontrada, textoBruto) : "";
-  // Se o link escolhido expandiu para central de cupons/campanha da Shopee (/m/...), testa os demais links da mensagem (do fim para o inicio, onde fica o link do produto)
-  if (ehUrlCupomShopee(urlExpandida)) {
-    const todosLinks = (textoBruto.match(/https?:\/\/[^\s<>()]+/gi) || [])
-      .map((u) => u.replace(/[.,;!?]+$/, ""))
-      .filter((u) => u !== urlEncontrada)
-      .reverse();
-    for (const alt of todosLinks) {
-      const expAlt = await resolverLinkLojaReal(alt, "");
-      if (expAlt && !ehUrlCupomShopee(expAlt)) {
-        urlExpandida = expAlt;
-        break;
-      }
-    }
+  const { encontrada: urlEncontrada, expandida: urlExpandida } = await urlDaLojaNaMensagem(textoBruto);
+  const meta = urlExpandida
+    ? await extrairMetadadosUrl(urlExpandida, exigirFotoDaLoja)
+    : { imagemUrl: "", tituloPagina: "" };
+  // A pagina nao entregou a foto: Mercado Livre pelo Chrome logado, Shopee pela API de afiliados
+  if (urlExpandida && !meta.imagemUrl) {
+    meta.imagemUrl =
+      (await extrairFotoProdutoMercadoLivre(urlExpandida).catch(() => "")) ||
+      (await fotoProdutoShopee(urlExpandida).catch(() => ""));
   }
   const { preco, precoAntigo, descontoPct } = extrairPrecos(textoBruto);
   const cupom = extrairCupom(textoBruto);
   const tituloExtraido = extrairTitulo(textoBruto);
-
-  // Se veio de /social/<perfil>?ref=... (feed geral) e o item retornado nao bate com o titulo (ex: oferta expirada no feed), cai na busca do produto ou central de cupons
-  if (urlExpandida.includes("_from_social_feed=1")) {
-    const palavrasTitulo = tituloExtraido
-      .toLowerCase()
-      .normalize("NFD")
-      .replace(/[\u0300-\u036f]/g, "")
-      .split(/[^a-z0-9]+/)
-      .filter((w) => w.length >= 4 && !/^(novos|cupons|meli|mercado|livre|oferta|baixou|preco)$/.test(w));
-    const urlNorm = urlExpandida.toLowerCase();
-    const bateComProduto = palavrasTitulo.some((w) => urlNorm.includes(w));
-    if (!bateComProduto && /cupons?\s+no\s+meli|novos\s+cupons/i.test(tituloExtraido)) {
-      urlExpandida = "https://www.mercadolivre.com.br/cupons";
-    }
-  }
-
-  const meta = urlExpandida ? await extrairMetadadosUrl(urlExpandida) : { imagemUrl: "", tituloPagina: "" };
-  const tituloPareceSoChamada =
-    /\b(?:corree+|t[aá]\s+dad[ao]|pra\s+gelar|chega\s+de|a\s+maleta\s+da|menor\s+valor|pre[cç][aã]o)\b/i.test(
-      tituloExtraido
-    );
-  const titulo =
-    (tituloExtraido === "Oferta sem titulo" || tituloPareceSoChamada) &&
-    meta.tituloPagina &&
-    meta.tituloPagina.length >= 8 &&
-    !/^(mercado\s*livre|amazon|shopee|aliexpress)/i.test(meta.tituloPagina)
-      ? meta.tituloPagina.slice(0, 140)
-      : tituloExtraido;
+  const titulo = tituloExtraido === "Oferta sem titulo" && meta.tituloPagina ? meta.tituloPagina.slice(0, 140) : tituloExtraido;
 
   const conv = urlExpandida
     ? await finalizarLinkAfiliado(converterLinkAfiliado(urlExpandida, marca), urlExpandida)

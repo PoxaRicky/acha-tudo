@@ -28,7 +28,7 @@ export async function notificarCupomExpiradoNosGrupos(codigo: string, loja: stri
   const autoCfg = getConfigAutomacao();
   const destinos = (autoCfg.destinos_grupos || "")
     .split(",")
-    .map((s) => s.trim())
+    .map((s: string) => s.trim())
     .filter(Boolean);
 
   let enviados = 0;

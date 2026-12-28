@@ -1,14 +1,14 @@
-import { comContextoUsuario } from "@/lib/auth";
 import { NextResponse } from "next/server";
+import { lerCorpo } from "@/lib/corpo";
 import { getDb } from "@/lib/db";
 
-async function _PATCH(
+export async function PATCH(
   req: Request,
   context: { params: Promise<{ id: string }> }
 ) {
   const { id } = await context.params;
   const db = getDb();
-  const body = (await req.json()) as { ativa?: boolean; url?: string; nome?: string };
+  const body = await lerCorpo<{ ativa?: boolean; url?: string; nome?: string }>(req, "url", "nome");
 
   if (typeof body.ativa === "boolean") {
     db.prepare("UPDATE fontes SET ativa = ? WHERE id = ?").run(body.ativa ? 1 : 0, id);
@@ -24,7 +24,7 @@ async function _PATCH(
   return NextResponse.json({ fonte });
 }
 
-async function _DELETE(
+export async function DELETE(
   _req: Request,
   context: { params: Promise<{ id: string }> }
 ) {
@@ -32,12 +32,4 @@ async function _DELETE(
   const db = getDb();
   db.prepare("DELETE FROM fontes WHERE id = ?").run(id);
   return NextResponse.json({ ok: true });
-}
-
-export async function PATCH(...args: Parameters<typeof _PATCH>) {
-  return comContextoUsuario(() => _PATCH(...args));
-}
-
-export async function DELETE(...args: Parameters<typeof _DELETE>) {
-  return comContextoUsuario(() => _DELETE(...args));
 }

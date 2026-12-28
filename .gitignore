@@ -1,13 +1,6 @@
 node_modules/
 .next/
 out/
-dist/
-dados/*.db
-dados/*.db-wal
-dados/*.db-shm
-dados/midia/
-dados/backups/
-dados/users/
 .env
 .env.local
 *.log
@@ -20,3 +13,21 @@ servicos/whatsapp/.espelho.json
 
 servicos/whatsapp/.instancias.json
 servicos/whatsapp/.sessao-*/
+
+# Dados de quem usa: nunca sobem
+dados/
+
+# So na maquina de quem desenvolve
+/docs/
+/tests/
+/testes/
+/marca/
+/design/
+/design-system/
+DESIGN.md
+PRODUCT.md
+CLAUDE.md
+AGENTS.md
+.claude/
+.cursor/
+.blindar.json

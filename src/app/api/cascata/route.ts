@@ -1,9 +1,9 @@
-import { comContextoUsuario } from "@/lib/auth";
 import { NextResponse } from "next/server";
+import { lerCorpo } from "@/lib/corpo";
 import { gerarId } from "@/lib/db";
 import { getDbV3, type GrupoCascata } from "@/lib/db-v3";
 
-async function _GET() {
+export async function GET() {
   const db = getDbV3();
   const grupos = db
     .prepare("SELECT * FROM grupos_cascata ORDER BY campanha_slug ASC, ordem ASC")
@@ -18,9 +18,9 @@ async function _GET() {
   return NextResponse.json({ grupos, utms });
 }
 
-async function _POST(req: Request) {
+export async function POST(req: Request) {
   const db = getDbV3();
-  const body = (await req.json()) as Partial<GrupoCascata>;
+  const body = await lerCorpo<Partial<GrupoCascata>>(req, "id", "campanha_slug", "campanha_nome", "nome_grupo", "link_convite");
   if (!body.campanha_slug?.trim() || !body.nome_grupo?.trim() || !body.link_convite?.trim()) {
     return NextResponse.json(
       { erro: "Slug da campanha, nome do grupo e link de convite sao obrigatorios." },
@@ -61,9 +61,9 @@ async function _POST(req: Request) {
   return NextResponse.json({ grupo }, { status: 201 });
 }
 
-async function _PATCH(req: Request) {
+export async function PATCH(req: Request) {
   const db = getDbV3();
-  const body = (await req.json()) as Partial<GrupoCascata> & { id?: string };
+  const body = await lerCorpo<Partial<GrupoCascata> & { id?: string }>(req, "id", "campanha_slug", "campanha_nome", "nome_grupo", "link_convite");
   if (!body.id) return NextResponse.json({ erro: "ID obrigatorio." }, { status: 400 });
 
   if (typeof body.membros_atuais === "number") {
@@ -86,27 +86,11 @@ async function _PATCH(req: Request) {
   return NextResponse.json({ grupo });
 }
 
-async function _DELETE(req: Request) {
+export async function DELETE(req: Request) {
   const db = getDbV3();
   const { searchParams } = new URL(req.url);
   const id = searchParams.get("id");
   if (!id) return NextResponse.json({ erro: "ID obrigatorio." }, { status: 400 });
   db.prepare("DELETE FROM grupos_cascata WHERE id = ?").run(id);
   return NextResponse.json({ ok: true });
-}
-
-export async function GET(...args: Parameters<typeof _GET>) {
-  return comContextoUsuario(() => _GET(...args));
-}
-
-export async function POST(...args: Parameters<typeof _POST>) {
-  return comContextoUsuario(() => _POST(...args));
-}
-
-export async function PATCH(...args: Parameters<typeof _PATCH>) {
-  return comContextoUsuario(() => _PATCH(...args));
-}
-
-export async function DELETE(...args: Parameters<typeof _DELETE>) {
-  return comContextoUsuario(() => _DELETE(...args));
 }

@@ -1,0 +1,12 @@
+# Nada seu entra na imagem: banco, sessao do WhatsApp e chaves ficam fora
+.git
+.next
+**/node_modules
+dados
+**/.sessao*
+servicos/whatsapp/.instancias.json
+servicos/whatsapp/.espelho.json
+.env
+.env.*
+!.env.example
+*.log

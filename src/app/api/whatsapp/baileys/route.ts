@@ -1,25 +1,19 @@
 import { NextResponse } from "next/server";
-import { ehUsuarioPrincipal, usuarioAtual } from "@/lib/auth";
+import { lerCorpo } from "@/lib/corpo";
+import { cabecalhosWhatsapp } from "@/lib/segredo-interno";
+import { emModoTeste, MSG_MODO_TESTE } from "@/lib/disparador";
 
 const WA_URL = (process.env.WHATSAPP_URL || "http://127.0.0.1:4320").replace(/\/+$/, "");
-const WA_TOKEN = process.env.WHATSAPP_TOKEN || "";
+const ACOES = new Set(["conectar", "desconectar", "espelho", "enviar"]);
 
 function headers() {
-  return {
-    "Content-Type": "application/json",
-    ...(WA_TOKEN ? { "x-whatsapp-token": WA_TOKEN } : {}),
-  };
+  return { "Content-Type": "application/json", ...cabecalhosWhatsapp() };
 }
 
 export async function GET(req: Request) {
-  const usuario = await usuarioAtual();
-  const ehDono = ehUsuarioPrincipal(usuario?.id);
-  const uidEscopo = usuario && !ehDono ? usuario.id : "";
-  const prefixo = uidEscopo ? `u_${uidEscopo}_` : "";
-
   const { searchParams } = new URL(req.url);
   const conviteJid = searchParams.get("convite");
-  const instancia = searchParams.get("instancia") || (prefixo ? `${prefixo}principal` : "");
+  const instancia = searchParams.get("instancia") || "";
   const forcar = searchParams.get("forcar") || "";
 
   if (conviteJid) {
@@ -27,6 +21,7 @@ export async function GET(req: Request) {
       const qs = new URLSearchParams({ jid: conviteJid });
       if (instancia) qs.set("instancia", instancia);
       const res = await fetch(`${WA_URL}/convite?${qs.toString()}`, {
+        signal: AbortSignal.timeout(30_000),
         headers: headers(),
       });
       const data = await res.json().catch(() => ({}));
@@ -43,42 +38,20 @@ export async function GET(req: Request) {
     if (instancia) qsGrupos.set("instancia", instancia);
     if (forcar === "1") qsGrupos.set("forcar", "1");
     const gruposUrl = `${WA_URL}/grupos${qsGrupos.toString() ? `?${qsGrupos.toString()}` : ""}`;
-    const statusUrl = uidEscopo
-      ? `${WA_URL}/status?usuario_id=${encodeURIComponent(uidEscopo)}`
-      : `${WA_URL}/status`;
     const [stRes, grRes] = await Promise.all([
-      fetch(statusUrl, { headers: headers(), signal: controller.signal, cache: "no-store" }),
+      fetch(`${WA_URL}/status`, { headers: headers(), signal: controller.signal, cache: "no-store" }),
       fetch(gruposUrl, { headers: headers(), signal: controller.signal, cache: "no-store" }).catch(() => null),
     ]);
     clearTimeout(timer);
     if (!stRes.ok) {
       return NextResponse.json({ online: false, estado: "offline", grupos: [], instancias: [] });
     }
-    const status = (await stRes.json()) as {
-      estado?: string;
-      qr?: string | null;
-      numero?: string | null;
-      instancias?: Array<{ id: string; nome: string; estado: string; qr: string | null; numero: string | null }>;
-      [k: string]: unknown;
-    };
-    const gruposData = grRes && grRes.ok ? ((await grRes.json()) as { grupos?: Array<{ instancia?: string }> }) : { grupos: [] };
-    const todasInstancias = status.instancias || [];
-    const instanciasUsuario = prefixo
-      ? todasInstancias.filter((i) => i.id.startsWith(prefixo))
-      : todasInstancias.filter((i) => !i.id.startsWith("u_"));
-    const primeira = instanciasUsuario[0];
-    const gruposUsuario = (gruposData.grupos || []).filter((g) =>
-      prefixo ? (g.instancia || "").startsWith(prefixo) : !(g.instancia || "").startsWith("u_")
-    );
-
+    const status = (await stRes.json()) as Record<string, unknown>;
+    const gruposData = grRes && grRes.ok ? ((await grRes.json()) as { grupos?: unknown[] }) : { grupos: [] };
     return NextResponse.json({
       online: true,
       ...status,
-      estado: primeira?.estado || (prefixo ? "desconectado" : status.estado),
-      qr: primeira?.qr ?? (prefixo ? null : status.qr),
-      numero: primeira?.numero ?? (prefixo ? null : status.numero),
-      instancias: instanciasUsuario,
-      grupos: gruposUsuario,
+      grupos: gruposData.grupos || [],
     });
   } catch {
     return NextResponse.json({
@@ -93,12 +66,7 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  const usuario = await usuarioAtual();
-  const ehDono = ehUsuarioPrincipal(usuario?.id);
-  const uidEscopo = usuario && !ehDono ? usuario.id : "";
-  const prefixo = uidEscopo ? `u_${uidEscopo}_` : "";
-
-  const body = (await req.json().catch(() => ({}))) as {
+  const body = await lerCorpo<{
     acao?: "conectar" | "desconectar" | "espelho" | "enviar";
     instancia?: string;
     nova?: boolean;
@@ -107,26 +75,22 @@ export async function POST(req: Request) {
     destino?: string;
     texto?: string;
     imagem_url?: string;
-    usuario_id?: string;
-  };
+  }>(req, "acao", "instancia", "nome", "destino", "texto", "imagem_url");
   const acao = body.acao || "conectar";
-  const payload = { ...body };
-  if (acao === "espelho") {
-    payload.usuario_id = uidEscopo;
+  if (!ACOES.has(acao)) {
+    return NextResponse.json({ erro: "Acao invalida." }, { status: 400 });
   }
-  if (prefixo && (acao === "conectar" || acao === "desconectar" || acao === "enviar")) {
-    const rawInst = payload.instancia || "principal";
-    payload.instancia = rawInst.startsWith(prefixo) ? rawInst : `${prefixo}${rawInst}`;
-    if (acao === "conectar" && !payload.nome) {
-      payload.nome = `WhatsApp ${usuario?.nome || "Usuário"}`;
-    }
+
+  if (acao === "enviar" && emModoTeste()) {
+    return NextResponse.json({ ok: true, simulado: true, detalhe: MSG_MODO_TESTE });
   }
 
   try {
     const res = await fetch(`${WA_URL}/${acao}`, {
+      signal: AbortSignal.timeout(100_000),
       method: "POST",
       headers: headers(),
-      body: JSON.stringify(payload),
+      body: JSON.stringify(body),
     });
     const data = await res.json().catch(() => ({}));
     return NextResponse.json(data, { status: res.status });

@@ -316,7 +316,7 @@ export async function executarCicloAutomacao(forcar = false, pularColetaRss = fa
         await new Promise((res) => setTimeout(res, Math.min(espera, 45_000)));
       }
       const r = await dispararOferta(aprovadas[idx].id);
-      if (r.ok) enviosFeitos++;
+      if (r?.ok) enviosFeitos++;
     }
     notas.push(`Disparos: ${enviosFeitos} (${op.modo_teste ? "simulacao" : "producao"})`);
   }

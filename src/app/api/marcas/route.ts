@@ -1,9 +1,9 @@
-import { comContextoUsuario } from "@/lib/auth";
-import { normalizarTagMercadoLivre } from "@/lib/afiliado";
+import { erroTagMercadoLivre, normalizarTagMercadoLivre } from "@/lib/afiliado";
 import { NextResponse } from "next/server";
+import { lerCorpo } from "@/lib/corpo";
 import { getDb, gerarId, type Marca } from "@/lib/db";
 
-async function _GET() {
+export async function GET() {
   const db = getDb();
   const marcas = db
     .prepare("SELECT * FROM marcas ORDER BY criado_em ASC")
@@ -11,11 +11,15 @@ async function _GET() {
   return NextResponse.json({ marcas });
 }
 
-async function _POST(req: Request) {
+export async function POST(req: Request) {
   const db = getDb();
-  const body = (await req.json()) as Partial<Marca>;
+  const body = await lerCorpo<Partial<Marca>>(req, "nome", "nichos", "palavras_bloqueadas", "amazon_tag", "shopee_id", "mercadolivre_tag", "aliexpress_id", "awin_id", "template_mensagem");
   if (!body.nome?.trim()) {
     return NextResponse.json({ erro: "Nome da marca obrigatorio." }, { status: 400 });
+  }
+  const erroMl = erroTagMercadoLivre(body.mercadolivre_tag);
+  if (body.mercadolivre_tag !== undefined && erroMl) {
+    return NextResponse.json({ erro: erroMl }, { status: 400 });
   }
 
   const id = gerarId("mrc");
@@ -56,12 +60,4 @@ async function _POST(req: Request) {
 
   const marca = db.prepare("SELECT * FROM marcas WHERE id = ?").get(id);
   return NextResponse.json({ marca }, { status: 201 });
-}
-
-export async function GET(...args: Parameters<typeof _GET>) {
-  return comContextoUsuario(() => _GET(...args));
-}
-
-export async function POST(...args: Parameters<typeof _POST>) {
-  return comContextoUsuario(() => _POST(...args));
 }

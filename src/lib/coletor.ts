@@ -8,14 +8,21 @@ import {
 import {
   converterLinkAfiliado,
   desencurtarUrl,
+  ehVitrineML,
+  produtoDaVitrineML,
+  linkCurtoShopee,
+  detectarLoja,
+  ehLojaOficial,
   extrairHashDedup,
   type LojaDetectada,
 } from "./afiliado";
-import { extrairCupom, extrairPrecos, limparTituloOferta } from "./parser";
-import { extrairMetadadosUrl, otimizarImagemProduto, registrarCupomAutomatico } from "./scraper-og";
+import { extrairCupom, extrairPrecos, limparTituloOferta, parsearTextoOferta } from "./parser";
+import { extrairMetadadosUrl, registrarCupomAutomatico } from "./scraper-og";
 import { registrarPrecoHistorico } from "./db-v3";
-import { getDbV4 } from "./db-v4";
-import { finalizarLinkAfiliado, credenciaisShopee } from "./shopee-api";
+import { anotarRepetida } from "./quebra";
+import { fetchSeguro } from "./rede-segura";
+import { finalizarLinkAfiliado } from "./shopee-api";
+import { ehFonteDeTerceiro, fontesTerceirosLiberadas } from "./termos";
 import { canalTelegramDaUrl, lerPostsDaPrevia, urlPreviaTelegram } from "./telegram-publico";
 
 export interface ResultadoColeta {
@@ -27,6 +34,15 @@ export interface ResultadoColeta {
   filtradas: number;
   cupons?: number;
   erro?: string;
+  /** O site pediu para parar (403 ou 429): ele inteiro descansa. */
+  bloqueou?: boolean;
+}
+
+/** Resposta que nao deu certo, dita para a pessoa. */
+function falhou(res: ResultadoColeta, site: string, http: number): ResultadoColeta {
+  res.bloqueou = http === 403 || http === 429;
+  res.erro = res.bloqueou ? `${site} barrou a leitura (erro ${http}).` : `${site} respondeu com erro ${http}.`;
+  return res;
 }
 
 function limparHtml(str: string): string {
@@ -55,250 +71,7 @@ function extrairImagemXml(bloco: string): string {
   return m ? m[1] : "";
 }
 
-const RE_DOMINIO_LOJA =
-  /(?:amazon\.com(?:\.br)?|amzn\.to|a\.co|mercadoli(?:vre|bre)\.com(?:\.br)?|meli\.la|shopee\.com\.br|shope\.ee|s\.shopee\.com\.br|aliexpress\.com|s\.click\.aliexpress\.com|magazineluiza\.com\.br|magalu\.com|kabum\.com\.br|awin1\.com|tidd\.ly|canalte\.ch|tecno\.click|click\.linksynergy\.com|netshoes\.com\.br|nike\.com\.br)/i;
-
-const RE_FONTE_INTERMEDIARIA =
-  /(?:canaltech\.com\.br|promobit\.com\.br|adrenaline\.com\.br|tudocelular\.com|tecnoblog\.net|olhardigital\.com\.br|meiobit\.com|pelando\.com\.br|gatry\.com)/i;
-
-export const RE_URL_INSTITUCIONAL =
-  /(?:especiais\.magazineluiza\.com\.br\/seguranca|\/privacidade|\/politica-de-privacidade|\/programa-de-integridade|\/termos-de-uso|\/quem-somos|\/trabalhe-conosco|\/central-de-atendimento|\/ajuda\/|ir\.canalte\.ch\/ct-12579|canaltech\.com\.br\/m\/|shopee\.com\.br\/m\/|s\.shopee\.com\.br\/5q9BJUYQ8z)/i;
-
-function escolherMelhorUrlLoja(urls: string[]): string | null {
-  const candidatas = urls
-    .map((u) => u.replace(/\\\//g, "/").replace(/&amp;/g, "&").replace(/["'<>\\]+$/g, "").trim())
-    .filter(
-      (u) =>
-        /^https?:\/\//i.test(u) &&
-        !RE_FONTE_INTERMEDIARIA.test(u) &&
-        !RE_URL_INSTITUCIONAL.test(u)
-    );
-
-  // 1. Encurtadores editoriais diretos de oferta (canalte.ch/op..., tecno.click/...)
-  const editorial = candidatas.find((u) =>
-    /(?:^https?:\/\/canalte\.ch\/|^https?:\/\/tecno\.click\/)/i.test(u)
-  );
-  if (editorial) return editorial;
-
-  // 2. Links diretos de produto em loja/encurtador oficial
-  const direta = candidatas.find((u) =>
-    /(?:amazon\.com(?:\.br)?\/(?:dp|gp\/product|.*\/dp)\/|amzn\.to\/|a\.co\/|mercadoli(?:vre|bre)\.com(?:\.br)?\/(?:p\/MLB|.*MLB-?\d+|sec\/|social\/)|meli\.la\/|shopee\.com\.br\/(?:.+-i\.\d+|(?:product|opaanlp)\/\d+\/\d+)|shope\.ee\/|s\.shopee\.com\.br\/|aliexpress\.com\/item\/|s\.click\.aliexpress\.com\/|magazineluiza\.com\.br\/.+\/p\/|kabum\.com\.br\/produto\/)/i.test(
-      u
-    )
-  );
-  if (direta) return direta;
-
-  // 3. Qualquer link valido de dominio de loja (exceto home vazia ou rodape institucional)
-  return (
-    candidatas.find((u) => {
-      if (!RE_DOMINIO_LOJA.test(u)) return false;
-      try {
-        const parsed = new URL(u);
-        return parsed.pathname.length > 1 || parsed.search.length > 1;
-      } catch {
-        return false;
-      }
-    }) || null
-  );
-}
-
-function extrairUrlsDeTextoBruto(texto: string): string[] {
-  return texto.match(/https?:\\?\/\\?\/[^\s"'<>()\\]+/gi) || [];
-}
-
-function limparAreasForaDoArtigo(html: string): string {
-  const artigo =
-    html.match(/<article[\s\S]*?<\/article>/i)?.[0] ||
-    html.match(/<main[\s\S]*?<\/main>/i)?.[0] ||
-    html;
-  return artigo
-    .replace(/<(?:header|footer|nav|aside)[\s\S]*?<\/(?:header|footer|nav|aside)>/gi, " ");
-}
-
-function slugificarBusca(titulo: string): string {
-  return titulo
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-z0-9\s-]/g, " ")
-    .trim()
-    .split(/\s+/)
-    .slice(0, 8)
-    .join("-");
-}
-
-export async function resolverProdutoNaLojaPorBusca(
-  titulo: string,
-  loja: LojaDetectada,
-  storeDomain = ""
-): Promise<string | null> {
-  const termo = titulo.trim().slice(0, 90);
-  if (!termo || loja === "outra") return null;
-
-  const ua =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-
-  if (loja === "amazon") {
-    try {
-      const r = await fetch(`https://www.amazon.com.br/s?k=${encodeURIComponent(termo)}`, {
-        headers: { "User-Agent": ua, Accept: "text/html", "Accept-Language": "pt-BR,pt;q=0.9" },
-        signal: AbortSignal.timeout(5000),
-      });
-      if (r.ok) {
-        const html = await r.text();
-        // Ignora anuncios patrocinados (AdHolder) para nao repetir o mesmo ASIN patrocinado em produtos diferentes
-        const blocos = html.match(/<div[^>]+data-component-type=["']s-search-result["'][^>]*>/gi) || [];
-        for (const divTag of blocos) {
-          if (/AdHolder/i.test(divTag)) continue;
-          const asin = divTag.match(/data-asin=["']([A-Z0-9]{10})["']/)?.[1];
-          if (asin) return `https://www.amazon.com.br/dp/${asin}`;
-        }
-      }
-    } catch {
-      /* sem fallback de busca */
-    }
-    return null;
-  }
-
-  if (loja === "mercadolivre") {
-    const slug = slugificarBusca(termo);
-    if (!slug) return null;
-    try {
-      const r = await fetch(`https://lista.mercadolivre.com.br/${slug}`, {
-        headers: { "User-Agent": "WhatsApp/2.24.12.78 A", Accept: "text/html" },
-        signal: AbortSignal.timeout(5000),
-      });
-      if (r.ok) {
-        const html = await r.text();
-        const m = html.match(/https?:\/\/(?:www\.|produto\.)?mercadolivre\.com\.br\/[^"'\s<>]*(?:\/p\/MLB\d+|MLB-?\d{7,14})[^"'\s<>]*/i);
-        if (m?.[0]) return m[0].split("#")[0]!.split("?")[0]!;
-      }
-    } catch {
-      /* sem fallback de busca */
-    }
-    return null;
-  }
-
-  return null;
-}
-
-export async function resolverLinkLojaReal(
-  urlInicial: string,
-  conteudoBruto = ""
-): Promise<string> {
-  const ua =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-
-  // 1. Se ja veio no XML/HTML bruto do RSS (apenas XML/HTML com tags, nao texto multi-link do WhatsApp), extrai sem fazer requisicao HTTP extra
-  if (conteudoBruto && /<(?:item|entry|article|a\s)/i.test(conteudoBruto)) {
-    const noXml = escolherMelhorUrlLoja(extrairUrlsDeTextoBruto(conteudoBruto));
-    if (noXml) {
-      const des = await desencurtarUrl(noXml);
-      if (!RE_URL_INSTITUCIONAL.test(des)) return des;
-    }
-  }
-
-  // 2. Se a URL ja e de uma loja real (ou encurtador de loja), so expande
-  if (!RE_FONTE_INTERMEDIARIA.test(urlInicial)) {
-    return await desencurtarUrl(urlInicial);
-  }
-
-  // 3. Tratamento especifico para Canaltech (usa responseData -> ofertas.canaltech.com.br -> canalte.ch/op...)
-  if (/canaltech\.com\.br/i.test(urlInicial)) {
-    try {
-      let urlOfertasCt = /^https?:\/\/ofertas\.canaltech\.com\.br\/[^/?#]+\/?/i.test(urlInicial)
-        ? urlInicial
-        : "";
-
-      if (!urlOfertasCt) {
-        const resArt = await fetch(urlInicial, {
-          headers: { "User-Agent": ua, Accept: "text/html" },
-          signal: AbortSignal.timeout(6500),
-        });
-        if (resArt.ok) {
-          const html = await resArt.text();
-          const nextMatch = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
-          let escopo = "";
-          if (nextMatch?.[1]) {
-            try {
-              const j = JSON.parse(nextMatch[1]);
-              // Somente responseData (ignora navBarData onde fica especiais.magazineluiza.com.br/seguranca!)
-              escopo = JSON.stringify(j?.props?.pageProps?.responseData || {});
-            } catch {
-              escopo = limparAreasForaDoArtigo(html);
-            }
-          } else {
-            escopo = limparAreasForaDoArtigo(html);
-          }
-
-          const urlsArtigo = extrairUrlsDeTextoBruto(escopo).map((u) =>
-            u.replace(/\\\//g, "/").replace(/&amp;/g, "&")
-          );
-          const diretaNoArtigo = escolherMelhorUrlLoja(urlsArtigo);
-          if (diretaNoArtigo) {
-            return await desencurtarUrl(diretaNoArtigo);
-          }
-
-          urlOfertasCt =
-            urlsArtigo.find(
-              (u) =>
-                /^https?:\/\/ofertas\.canaltech\.com\.br\/[a-z0-9-]+/i.test(u) &&
-                !/\/(?:categorias|lojas|marcas|cupom-de-desconto|grupos-de-oferta|perguntas-frequentes)\b/i.test(
-                  u
-                )
-            ) || "";
-        }
-      }
-
-      if (urlOfertasCt) {
-        const resOf = await fetch(urlOfertasCt, {
-          headers: { "User-Agent": ua, Accept: "text/html" },
-          signal: AbortSignal.timeout(6500),
-        });
-        if (resOf.ok) {
-          // Na pagina ofertas.canaltech.com.br o botao de compra (canalte.ch/op...) fica no card lateral (<aside>)
-          const ofHtml = await resOf.text();
-          const encontrada = escolherMelhorUrlLoja(extrairUrlsDeTextoBruto(ofHtml));
-          if (encontrada) {
-            return await desencurtarUrl(encontrada);
-          }
-        }
-      }
-    } catch {
-      /* mantem urlInicial */
-    }
-    return urlInicial;
-  }
-
-  // 4. Demais portais (Adrenaline, TudoCelular, Tecnoblog, Pelando, Gatry, Promobit)
-  try {
-    const res = await fetch(urlInicial, {
-      method: "GET",
-      redirect: "follow",
-      headers: {
-        "User-Agent": ua,
-        Accept: "text/html,application/xhtml+xml",
-        "Accept-Language": "pt-BR,pt;q=0.9",
-      },
-      signal: AbortSignal.timeout(6500),
-    });
-    if (res.url && !RE_FONTE_INTERMEDIARIA.test(res.url) && !RE_URL_INSTITUCIONAL.test(res.url)) {
-      return await desencurtarUrl(res.url);
-    }
-    if (res.ok) {
-      const htmlLimpo = limparAreasForaDoArtigo(await res.text());
-      const encontrada = escolherMelhorUrlLoja(extrairUrlsDeTextoBruto(htmlLimpo));
-      if (encontrada) {
-        return await desencurtarUrl(encontrada);
-      }
-    }
-  } catch {
-    /* mantem urlInicial */
-  }
-  return urlInicial;
-}
-
-export function mapearLojaPorDominio(dominio?: string | null, nome?: string | null): LojaDetectada {
+function mapearLojaPorDominio(dominio?: string | null, nome?: string | null): LojaDetectada {
   const s = `${dominio || ""} ${nome || ""}`.toLowerCase();
   if (s.includes("amazon")) return "amazon";
   if (s.includes("mercadolivre") || s.includes("mercadolibre") || s.includes("mercado livre"))
@@ -342,27 +115,41 @@ function normalizarTituloDedup(titulo: string): string {
     .trim();
 }
 
+/** Caiu 10% ou mais desde a ultima vez, e ja faz mais de um dia: e oferta nova de novo. */
+function baixouDeNovo(id: string, preco: number): boolean {
+  const antes = getDb().prepare("SELECT preco, criado_em FROM ofertas WHERE id = ?").get(id) as { preco: number; criado_em: string };
+  return preco > 0 && antes.preco > 0 && preco <= antes.preco * 0.9 && Date.now() - Date.parse(antes.criado_em) > 86_400_000;
+}
+
+/** Ja tem essa oferta? A repetida nao entra, mas conta na Sala de quebra: quem mandou e por quanto. */
 export function jaExisteRecente(
   hashDedup: string,
   titulo?: string,
-  urlOriginal?: string
+  urlOriginal?: string,
+  veio?: { origem: string; preco: number; cupom?: string }
 ): boolean {
   if (hashesEmVoo.has(hashDedup)) return true;
+  const repetida = (id: string, mesmoProduto: boolean) => {
+    if (!veio) return true;
+    if (mesmoProduto && baixouDeNovo(id, veio.preco)) return false;
+    anotarRepetida(id, { ...veio, mesmoProduto });
+    return true;
+  };
 
   const db = getDb();
 
   // 1. Mesmo hash_dedup nunca duplica (evita reimportar itens antigos de RSS/Promobit)
   const porHash = db
-    .prepare("SELECT id FROM ofertas WHERE hash_dedup = ? LIMIT 1")
+    .prepare("SELECT id FROM ofertas WHERE hash_dedup = ? ORDER BY criado_em DESC LIMIT 1")
     .get(hashDedup) as { id: string } | undefined;
-  if (porHash) return true;
+  if (porHash) return repetida(porHash.id, true);
 
   // 2. Mesma URL original exata nunca duplica
   if (urlOriginal && urlOriginal.length > 15 && urlOriginal !== "https://www.promobit.com.br/") {
     const porUrl = db
-      .prepare("SELECT id FROM ofertas WHERE url_original = ? LIMIT 1")
+      .prepare("SELECT id FROM ofertas WHERE url_original = ? ORDER BY criado_em DESC LIMIT 1")
       .get(urlOriginal) as { id: string } | undefined;
-    if (porUrl) return true;
+    if (porUrl) return repetida(porUrl.id, true);
   }
 
   // 3. Mesmo titulo entre fontes diferentes dentro da janela de deduplicacao
@@ -378,11 +165,23 @@ export function jaExisteRecente(
       const porTitulo = db
         .prepare("SELECT id FROM ofertas WHERE LOWER(TRIM(titulo)) = ? AND criado_em >= ? LIMIT 1")
         .get(titulo.trim().toLowerCase(), limiteIso) as { id: string } | undefined;
-      if (porTitulo) return true;
+      if (porTitulo) return repetida(porTitulo.id, false);
     }
   }
 
   return false;
+}
+
+/** O agregador da um numero proprio a cada post. Aqui vale o produto: o mesmo item por outra fonte nao entra duas vezes. */
+function jaTemEsseProduto(urlLoja: string, titulo: string, veio: { origem: string; preco: number; cupom?: string }): boolean {
+  const { id } = (getDb()
+    .prepare("SELECT o.id FROM quebra q JOIN ofertas o ON o.id = q.oferta_id WHERE q.produto = ? ORDER BY o.criado_em DESC LIMIT 1")
+    .get(extrairHashDedup(urlLoja, titulo)) || {}) as { id?: string };
+  if (id && !baixouDeNovo(id, veio.preco)) {
+    anotarRepetida(id, { ...veio, mesmoProduto: true });
+    return true;
+  }
+  return id ? false : jaExisteRecente(extrairHashDedup(urlLoja, titulo), undefined, urlLoja, veio);
 }
 
 function reservarDedup(hashDedup: string, titulo?: string): () => void {
@@ -420,29 +219,93 @@ interface PromobitCoupon {
   storeDomain?: string | null;
 }
 
-async function resolverUrlPromobit(offerId: number, fallbackUrl: string): Promise<string> {
+// ---------- Link real da loja (agregadores escondem atras de redirecionamento) ----------
+
+/** O painel diz quem e. O Promobit barrava (403) quando ele se passava por Chrome. */
+const QUEM_SOU = "Mozilla/5.0 (compatible; pega-oferta)";
+
+function hostDe(url: string): string {
   try {
-    const res = await fetch(`https://www.promobit.com.br/Redirect/to/${offerId}/`, {
-      method: "GET",
-      redirect: "follow",
-      headers: {
-        "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-      },
-      signal: AbortSignal.timeout(6000),
-    });
-    if (res.url && !/promobit\.com\.br/i.test(res.url)) {
-      return await desencurtarUrl(res.url);
-    }
-    const html = await res.text();
-    const preferida = escolherMelhorUrlLoja(extrairUrlsDeTextoBruto(html));
-    if (preferida) {
-      return await desencurtarUrl(preferida);
-    }
+    return new URL(url).hostname.toLowerCase();
   } catch {
-    /* fallback para pagina da oferta no Promobit */
+    return "";
   }
-  return await resolverLinkLojaReal(fallbackUrl);
+}
+
+async function seguirAteALoja(url: string): Promise<string> {
+  // Agregador e resolvido pela API dele; o resto (qualquer encurtador/redirecionador) segue ate a loja
+  if (/(^|\.)(promobit|pechinchou)\.com\.br$/.test(hostDe(url))) return url;
+  return desencurtarUrl(url);
+}
+
+// O Promobit bloqueia (HTTP 429) quem abre muitos links seguidos: uma consulta por vez,
+// com pausa curta. Se ele bloquear, a coleta para e o site descansa (ver coleta.ts).
+const PAUSA_ENTRE_LINKS_MS = 3000;
+/** Links abertos por leitura. O que sobrar entra na proxima. */
+const LINKS_POR_LEITURA = 8;
+let filaLinksPromobit: Promise<unknown> = Promise.resolve();
+
+const PROMOBIT_BLOQUEADO = "bloqueado" as const;
+/** Ofertas que ja sabemos que nao tem link de loja (ex.: vitrine do ML): nao consulta de novo. */
+const promobitSemLinkDeLoja = new Set<number>();
+
+/** Le o destino real da oferta no Promobit (/Redirect/to/<id>/). */
+async function destinoDaOfertaPromobit(offerId: number): Promise<string | null | typeof PROMOBIT_BLOQUEADO> {
+  const vez = filaLinksPromobit.then(async () => {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      const res = await fetchSeguro(`https://www.promobit.com.br/Redirect/to/${offerId}/`, {
+        signal: controller.signal,
+        headers: { "User-Agent": QUEM_SOU, "Accept-Language": "pt-BR,pt;q=0.9" },
+      });
+      clearTimeout(timer);
+      if (res.status === 429 || res.status === 403) return PROMOBIT_BLOQUEADO;
+      if (!res.ok) return null;
+      const html = await res.text();
+      const destino =
+        html.match(/\bl\s*=\s*["'](https?:\/\/[^"']+)["']/)?.[1] ||
+        html.match(/<a href="(https?:\/\/[^"]+)"[^>]*>\s*clique aqui/i)?.[1] ||
+        null;
+      return destino ? destino.replace(/&amp;/g, "&") : null;
+    } catch {
+      return null;
+    } finally {
+      await new Promise((r) => setTimeout(r, PAUSA_ENTRE_LINKS_MS));
+    }
+  });
+  filaLinksPromobit = vez.catch(() => null);
+  return vez;
+}
+
+export interface LinkDaLoja {
+  urlLoja: string;
+  urlAfiliado: string;
+  loja: LojaDetectada;
+}
+
+/**
+ * Do link que o agregador entrega (com a tag DELE) ate o link da loja com a tag do usuario.
+ * null = nao ha link de loja que de comissao pro usuario (ex.: vitrine /social/ do ML).
+ */
+export async function linkDaLojaComTag(destino: string, marca: Marca): Promise<LinkDaLoja | null> {
+  let final = await seguirAteALoja(destino);
+  // Vitrine de afiliado de terceiros no ML: abre a vitrine e pega o produto em destaque (sem a tag dele)
+  if (ehVitrineML(final)) {
+    const produto = await produtoDaVitrineML(final);
+    if (!produto) return null;
+    final = produto;
+  }
+  const host = hostDe(final);
+  if (!host || /(^|\.)promobit\.com\.br$/.test(host) || /(^|\.)pechinchou\.com\.br$/.test(host)) return null;
+
+  // So loja oficial (Amazon, Mercado Livre, Shopee, AliExpress). Site qualquer nao entra.
+  const loja = detectarLoja(final);
+  if (!ehLojaOficial(loja)) return null;
+  // Link curto da Shopee que nao abriu ate o produto: e o link do agregador (comissao dele). Descarta.
+  if (linkCurtoShopee(final)) return null;
+  const conv = await finalizarLinkAfiliado(converterLinkAfiliado(final, marca), final);
+  return { urlLoja: final, urlAfiliado: conv.urlAfiliado, loja: conv.loja };
 }
 
 async function coletarPromobit(fonte: Fonte, marca: Marca): Promise<ResultadoColeta> {
@@ -460,108 +323,72 @@ async function coletarPromobit(fonte: Fonte, marca: Marca): Promise<ResultadoCol
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 12000);
-    const response = await fetch(fonte.url || "https://www.promobit.com.br/", {
+    const response = await fetchSeguro(fonte.url || "https://www.promobit.com.br/", {
       signal: controller.signal,
       headers: {
-        "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+        "User-Agent": QUEM_SOU,
         Accept: "text/html,application/xhtml+xml",
         "Accept-Language": "pt-BR,pt;q=0.9",
       },
     });
     clearTimeout(timer);
 
-    if (!response.ok) {
-      res.erro = `Promobit retornou HTTP ${response.status}.`;
-      return res;
-    }
+    if (!response.ok) return falhou(res, "O Promobit", response.status);
 
     const html = await response.text();
     const match = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
     if (!match?.[1]) {
-      res.erro = "Estrutura de dados do Promobit nao encontrada.";
+      res.erro = "O Promobit mudou a página e não consegui ler.";
       return res;
     }
 
     const json = JSON.parse(match[1]) as {
       props?: {
         pageProps?: {
-          serverOffers?: { offers?: PromobitOffer[] } | PromobitOffer[];
+          serverOffers?: { offers?: PromobitOffer[] };
           serverFeaturedOffers?: PromobitOffer[];
-          sidebarFeaturedOffers?: PromobitOffer[];
+          /** A lista solta, ou dentro de um objeto na Central de Cupons. */
           serverCoupons?: PromobitCoupon[] | { coupons?: PromobitCoupon[] };
-          coupons?: PromobitCoupon[] | { coupons?: PromobitCoupon[] };
-          initialCoupons?: PromobitCoupon[] | { coupons?: PromobitCoupon[] };
+          coupons?: PromobitCoupon[];
+          initialCoupons?: PromobitCoupon[];
         };
       };
     };
 
-    const extrairListaCupons = (
-      val?: PromobitCoupon[] | { coupons?: PromobitCoupon[] }
-    ): PromobitCoupon[] => {
-      if (!val) return [];
-      if (Array.isArray(val)) return val;
-      return Array.isArray(val.coupons) ? val.coupons : [];
-    };
-
     const pp = json.props?.pageProps || {};
     const cuponsPromobit: PromobitCoupon[] = [
-      ...extrairListaCupons(pp.serverCoupons),
-      ...extrairListaCupons(pp.coupons),
-      ...extrairListaCupons(pp.initialCoupons),
+      ...(Array.isArray(pp.serverCoupons) ? pp.serverCoupons : pp.serverCoupons?.coupons || []),
+      ...(pp.coupons || []),
+      ...(pp.initialCoupons || []),
     ];
-    const listaServerOffers = Array.isArray(pp.serverOffers)
-      ? pp.serverOffers
-      : pp.serverOffers?.offers || [];
     const brutas: PromobitOffer[] = [
-      ...listaServerOffers,
-      ...(Array.isArray(pp.serverFeaturedOffers) ? pp.serverFeaturedOffers : []),
-      ...(Array.isArray(pp.sidebarFeaturedOffers) ? pp.sidebarFeaturedOffers : []),
+      ...(pp.serverOffers?.offers || []),
+      ...(pp.serverFeaturedOffers || []),
     ];
 
-    // Deduplica por offerId e prioriza lojas afiliadas da marca + mais novas primeiro
-    const shopeeApiOk = Boolean(credenciaisShopee());
-    const lojaTemAfiliado = (loja: LojaDetectada) =>
-      (loja === "mercadolivre" && Boolean(marca.mercadolivre_tag?.trim())) ||
-      (loja === "shopee" && (Boolean(marca.shopee_id?.trim()) || shopeeApiOk)) ||
-      (loja === "amazon" && Boolean(marca.amazon_tag?.trim())) ||
-      (loja === "aliexpress" && Boolean(marca.aliexpress_id?.trim())) ||
-      (loja === "awin" && Boolean(marca.awin_id?.trim()));
-
-    // Limite rigido de 3 horas de vida para nao captar ofertas velhas/expiradas
-    const limiteIdadeMs = Date.now() - 3 * 3600_000;
+    // Deduplica por offerId dentro da mesma coleta
     const vistas = new Set<number>();
     const lista = brutas
       .filter((o) => {
         if (!o.offerTitle || !o.offerId || vistas.has(o.offerId)) return false;
-        const pubMs = o.offerPublished ? Date.parse(o.offerPublished) : 0;
-        if (pubMs > 0 && pubMs < limiteIdadeMs) return false;
         vistas.add(o.offerId);
         return true;
       })
-      .sort((a, b) => {
-        const lA = mapearLojaPorDominio(a.storeDomain, a.storeName);
-        const lB = mapearLojaPorDominio(b.storeDomain, b.storeName);
-        const afDiff = Number(lojaTemAfiliado(lB)) - Number(lojaTemAfiliado(lA));
-        if (afDiff !== 0) return afDiff;
-        const tA = (a.offerPublished && Date.parse(a.offerPublished)) || 0;
-        const tB = (b.offerPublished && Date.parse(b.offerPublished)) || 0;
-        return tB - tA;
-      })
-      .slice(0, 12);
+      .slice(0, 24);
 
     res.lidas = lista.length;
-    getDbV4();
 
     const insertStmt = db.prepare(`
       INSERT INTO ofertas (
         id, marca_id, fonte_id, titulo, loja, preco, preco_antigo, desconto_pct,
         cupom, url_original, url_afiliado, imagem_url, hash_dedup, status,
-        cliques, exemplo, origem_label, texto_original, criado_em, captada_em, enviada_em
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'nova', 0, 0, ?, ?, ?, ?, NULL)
+        cliques, exemplo, origem_label, texto_original, criado_em, enviada_em
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'nova', 0, 0, ?, ?, ?, NULL)
     `);
 
+    let abertos = 0;
     for (const o of lista) {
+      if (abertos >= LINKS_POR_LEITURA) break;
       const titulo = limparTituloOferta(o.offerTitle || "").slice(0, 140);
       const preco = Number(o.offerPrice) || 0;
       const oldRaw = Number(o.offerOldPrice) || 0;
@@ -578,75 +405,56 @@ async function coletarPromobit(fonte: Fonte, marca: Marca): Promise<ResultadoCol
         continue;
       }
 
-      const urlPaginaPromobit = o.offerSlug
+      const urlOriginal = o.offerSlug
         ? `https://www.promobit.com.br/oferta/${o.offerSlug}/`
         : "https://www.promobit.com.br/";
       const hashDedup = `promobit:${o.offerId}`;
 
-      if (jaExisteRecente(hashDedup, titulo, urlPaginaPromobit)) {
+      const veio = { origem: fonte.nome, preco, cupom: (o.offerCoupon || "").trim().toUpperCase() };
+      if (jaExisteRecente(hashDedup, titulo, urlOriginal, veio)) {
         res.duplicadas++;
         continue;
       }
-      // Ignora postagens editoriais internas do proprio Promobit (sem loja real)
-      if (
-        !o.storeDomain ||
-        /promobit\.com\.br/i.test(o.storeDomain) ||
-        (o.storeName || "").trim().toLowerCase() === "promobit"
-      ) {
-        res.filtradas++;
-        continue;
-      }
-
-      const lojaDeclarada = mapearLojaPorDominio(o.storeDomain, o.storeName);
-      if (lojaDeclarada === "outra") {
-        res.filtradas++;
-        continue;
-      }
-
       const liberarPromobit = reservarDedup(hashDedup, titulo);
 
-      let urlOriginal = await resolverUrlPromobit(Number(o.offerId), urlPaginaPromobit);
-      if (/promobit\.com\.br/i.test(urlOriginal) || RE_URL_INSTITUCIONAL.test(urlOriginal)) {
-        const resolvidaPorBusca = await resolverProdutoNaLojaPorBusca(
-          titulo,
-          lojaDeclarada,
-          o.storeDomain || ""
-        );
-        if (resolvidaPorBusca) {
-          urlOriginal = resolvidaPorBusca;
-        } else {
-          // Promobit bloqueia /Redirect/to/ por GoCache na Shopee e a pagina so traz link de cupom (/m/cupom-de-desconto).
-          // Sem URL direta de produto real, descarta para NUNCA mandar link de cupom ou pesquisa generica!
-          if (typeof liberarPromobit === "function") liberarPromobit();
-          res.filtradas++;
-          continue;
-        }
+      // Link da loja de verdade (nunca a pagina do Promobit)
+      // Loja que nao paga comissao aqui: nem abre o link
+      if (!o.offerId || promobitSemLinkDeLoja.has(o.offerId) || (o.storeDomain && !ehLojaOficial(detectarLoja(`https://${o.storeDomain}`)))) {
+        res.filtradas++;
+        if (typeof liberarPromobit === "function") liberarPromobit();
+        continue;
       }
-      let imagem = o.offerPhoto
+      abertos++;
+      const destino = await destinoDaOfertaPromobit(o.offerId);
+      if (destino === PROMOBIT_BLOQUEADO) {
+        falhou(res, "O Promobit", 403);
+        if (typeof liberarPromobit === "function") liberarPromobit();
+        break;
+      }
+      const link = destino ? await linkDaLojaComTag(destino, marca) : null;
+      if (!link) {
+        if (destino) promobitSemLinkDeLoja.add(o.offerId);
+        res.filtradas++;
+        if (typeof liberarPromobit === "function") liberarPromobit();
+        continue;
+      }
+      if (jaTemEsseProduto(link.urlLoja, titulo, veio)) {
+        res.duplicadas++;
+        if (typeof liberarPromobit === "function") liberarPromobit();
+        continue;
+      }
+
+      const lojaFinal = mapearLojaPorDominio(o.storeDomain, o.storeName);
+      const imagem = o.offerPhoto
         ? o.offerPhoto.startsWith("http")
           ? o.offerPhoto
           : `https://i.promobit.com.br${o.offerPhoto}`
         : "";
-      if (!/promobit\.com\.br/i.test(urlOriginal) && /^https?:\/\//i.test(urlOriginal)) {
-        const metaLoja = await extrairMetadadosUrl(urlOriginal).catch(() => null);
-        if (metaLoja?.imagemUrl) {
-          imagem = metaLoja.imagemUrl;
-        }
-      }
       const cupom = (o.offerCoupon || "").trim().toUpperCase();
-      const conv = await finalizarLinkAfiliado(converterLinkAfiliado(urlOriginal, marca), urlOriginal);
-      // Se o link foi resolvido para a loja real, usa a loja detectada; se ficou no Promobit, marca como 'outra'
-      const lojaFinal: LojaDetectada =
-        conv.loja !== "outra"
-          ? conv.loja
-          : !/promobit\.com\.br/i.test(urlOriginal)
-          ? lojaDeclarada
-          : "outra";
-      const agoraCap = new Date().toISOString();
       const criadoEm =
         o.offerPublished && !Number.isNaN(Date.parse(o.offerPublished))
           ? new Date(o.offerPublished).toISOString()
-          : agoraCap;
+          : new Date().toISOString();
       const origemLabel = o.storeName ? `Promobit · ${o.storeName}` : "Promobit";
 
       insertStmt.run(
@@ -659,21 +467,20 @@ async function coletarPromobit(fonte: Fonte, marca: Marca): Promise<ResultadoCol
         precoAntigo,
         descontoPct,
         cupom,
-        urlOriginal,
-        conv.urlAfiliado,
+        link.urlLoja,
+        link.urlAfiliado,
         imagem,
         hashDedup,
         origemLabel,
         `${titulo} — ${o.storeName || ""}`.slice(0, 300),
-        criadoEm,
-        agoraCap
+        criadoEm
       );
 
       if (cupom) {
         registrarCupomAutomatico(cupom, lojaFinal, titulo);
         res.cupons = (res.cupons || 0) + 1;
       }
-      if (preco > 0) registrarPrecoHistorico(hashDedup, preco);
+      if (preco > 0) registrarPrecoHistorico(extrairHashDedup(link.urlLoja, titulo), preco);
       res.novas++;
       if (typeof liberarPromobit === 'function') liberarPromobit();
     }
@@ -689,9 +496,6 @@ async function coletarPromobit(fonte: Fonte, marca: Marca): Promise<ResultadoCol
       res.cupons = (res.cupons || 0) + 1;
     }
 
-    db.prepare(
-      "UPDATE fontes SET ultima_coleta = ?, total_coletadas = total_coletadas + ? WHERE id = ?"
-    ).run(new Date().toISOString(), res.novas, fonte.id);
 
     return res;
   } catch (err) {
@@ -700,7 +504,7 @@ async function coletarPromobit(fonte: Fonte, marca: Marca): Promise<ResultadoCol
   }
 }
 
-async function coletarAwinPromotions(fonte: Fonte, marca: Marca): Promise<ResultadoColeta> {
+async function coletarAwinPromotions(fonte: Fonte): Promise<ResultadoColeta> {
   const res: ResultadoColeta = {
     fonte_id: fonte.id,
     fonte_nome: fonte.nome,
@@ -717,7 +521,7 @@ async function coletarAwinPromotions(fonte: Fonte, marca: Marca): Promise<Result
     return res;
   }
   try {
-    const response = await fetch(fonte.url, {
+    const response = await fetchSeguro(fonte.url, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${token}`,
@@ -725,10 +529,7 @@ async function coletarAwinPromotions(fonte: Fonte, marca: Marca): Promise<Result
       },
       body: JSON.stringify({ filters: { status: "active" }, pagination: { page: 1, pageSize: 50 } }),
     });
-    if (!response.ok) {
-      res.erro = `Awin API retornou HTTP ${response.status}.`;
-      return res;
-    }
+    if (!response.ok) return falhou(res, "A Awin", response.status);
     const json = (await response.json()) as {
       data?: Array<{
         title?: string;
@@ -751,13 +552,255 @@ async function coletarAwinPromotions(fonte: Fonte, marca: Marca): Promise<Result
         res.cupons = (res.cupons || 0) + 1;
       }
     }
-    const db = getDb();
-    db.prepare(
-      "UPDATE fontes SET ultima_coleta = ?, total_coletadas = total_coletadas + ? WHERE id = ?"
-    ).run(new Date().toISOString(), res.cupons || 0, fonte.id);
     return res;
   } catch (err) {
     res.erro = err instanceof Error ? err.message : "Erro ao consultar Awin API.";
+    return res;
+  }
+}
+
+interface PechinchouPromo {
+  id: number;
+  title?: string;
+  price?: string | number | null;
+  old_price?: string | number | null;
+  image?: string | null;
+  long_url?: string | null;
+  short_url?: string | null;
+  status?: string | null;
+  created_at?: string | null;
+  store?: { name?: string | null; slug?: string | null } | null;
+  subcategory?: { name?: string | null } | null;
+  coupons?: Array<{ coupon?: string | null } | string> | null;
+}
+
+/** Pechinchou: a lista de ofertas vem embutida na pagina (como no Promobit), com link direto da loja. */
+async function coletarPechinchou(fonte: Fonte, marca: Marca): Promise<ResultadoColeta> {
+  const db = getDb();
+  const res: ResultadoColeta = {
+    fonte_id: fonte.id,
+    fonte_nome: fonte.nome,
+    lidas: 0,
+    novas: 0,
+    duplicadas: 0,
+    filtradas: 0,
+    cupons: 0,
+  };
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    const response = await fetchSeguro(fonte.url || "https://www.pechinchou.com.br/", {
+      signal: controller.signal,
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36",
+        Accept: "text/html,application/xhtml+xml",
+        "Accept-Language": "pt-BR,pt;q=0.9",
+      },
+    });
+    clearTimeout(timer);
+    if (!response.ok) return falhou(res, "O Pechinchou", response.status);
+
+    const html = await response.text();
+    const match = html.match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
+    if (!match?.[1]) {
+      res.erro = "O Pechinchou mudou a página e não consegui ler.";
+      return res;
+    }
+    const json = JSON.parse(match[1]) as {
+      props?: { pageProps?: { promos?: { results?: PechinchouPromo[] } } };
+    };
+    const lista = (json.props?.pageProps?.promos?.results || []).slice(0, 30);
+    res.lidas = lista.length;
+
+    const insertStmt = db.prepare(`
+      INSERT INTO ofertas (
+        id, marca_id, fonte_id, titulo, loja, preco, preco_antigo, desconto_pct,
+        cupom, url_original, url_afiliado, imagem_url, hash_dedup, status,
+        cliques, exemplo, origem_label, texto_original, criado_em, enviada_em
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'nova', 0, 0, ?, ?, ?, NULL)
+    `);
+
+    for (const p of lista) {
+      const titulo = limparTituloOferta(p.title || "").slice(0, 140);
+      const preco = Number(p.price) || 0;
+      const antigo = Number(p.old_price) || 0;
+      const link = (p.long_url || p.short_url || "").trim();
+      // Encerrada, sem preco (brinde/sorteio) ou sem link: nao e oferta para postar
+      if (!titulo || !link || preco <= 0 || (p.status && p.status !== "ACTIVE")) {
+        res.filtradas++;
+        continue;
+      }
+      if (!passaNosFiltros(titulo, preco, marca)) {
+        res.filtradas++;
+        continue;
+      }
+
+      const hashDedup = `pechinchou:${p.id}`;
+      const veio = { origem: fonte.nome, preco };
+      if (jaExisteRecente(hashDedup, titulo, undefined, veio)) {
+        res.duplicadas++;
+        continue;
+      }
+      const liberar = reservarDedup(hashDedup, titulo);
+      try {
+        const lojaLink = await linkDaLojaComTag(link, marca);
+        // Sem link de loja que credite o usuario (ex.: vitrine /social/ do ML de terceiros)
+        if (!lojaLink) {
+          res.filtradas++;
+          continue;
+        }
+        const urlLoja = lojaLink.urlLoja;
+        // Mesmo produto que ja chegou por outra fonte (mesmo link da loja)
+        if (jaTemEsseProduto(urlLoja, titulo, veio)) {
+          res.duplicadas++;
+          continue;
+        }
+        const conv = { urlAfiliado: lojaLink.urlAfiliado, loja: lojaLink.loja };
+        const precoAntigo = antigo > preco ? antigo : null;
+        const desconto = precoAntigo ? Math.round(((precoAntigo - preco) / precoAntigo) * 100) : null;
+        const cupom =
+          (p.coupons || [])
+            .map((c) => (typeof c === "string" ? c : c?.coupon || ""))
+            .find((c) => c && c.trim().length >= 3)
+            ?.trim()
+            .toUpperCase() || "";
+        const loja = conv.loja !== "outra" ? conv.loja : mapearLojaPorDominio(null, p.store?.name);
+        const criadoEm =
+          p.created_at && !Number.isNaN(Date.parse(p.created_at))
+            ? new Date(p.created_at).toISOString()
+            : new Date().toISOString();
+
+        insertStmt.run(
+          gerarId("ofr"),
+          marca.id,
+          fonte.id,
+          titulo,
+          loja,
+          preco,
+          precoAntigo,
+          desconto,
+          cupom,
+          urlLoja,
+          conv.urlAfiliado,
+          p.image || "",
+          hashDedup,
+          p.store?.name ? `Pechinchou · ${p.store.name}` : "Pechinchou",
+          `${titulo} — ${p.subcategory?.name || ""}`.slice(0, 300),
+          criadoEm
+        );
+        if (cupom) {
+          registrarCupomAutomatico(cupom, loja, titulo);
+          res.cupons = (res.cupons || 0) + 1;
+        }
+        registrarPrecoHistorico(extrairHashDedup(urlLoja, titulo), preco);
+        res.novas++;
+      } finally {
+        liberar();
+      }
+    }
+
+    return res;
+  } catch (err) {
+    res.erro = err instanceof Error ? err.message : "Erro ao coletar Pechinchou.";
+    return res;
+  }
+}
+
+/** Na primeira leitura de um canal, so entra o que saiu nessa janela (nao enche a fila de post velho). */
+const JANELA_PRIMEIRA_LEITURA_MS = 30 * 60_000;
+
+function bancoTelegramPublico() {
+  const db = getDb();
+  db.exec("CREATE TABLE IF NOT EXISTS telegram_publico (fonte_id TEXT PRIMARY KEY, ultimo_post INTEGER NOT NULL)");
+  return db;
+}
+
+async function coletarTelegramPublico(fonte: Fonte, marca: Marca, canal: string): Promise<ResultadoColeta> {
+  const res: ResultadoColeta = { fonte_id: fonte.id, fonte_nome: fonte.nome, lidas: 0, novas: 0, duplicadas: 0, filtradas: 0 };
+  const agora = Date.now();
+
+  try {
+    const resposta = await fetchSeguro(urlPreviaTelegram(canal), {
+      signal: AbortSignal.timeout(10_000),
+      headers: { "User-Agent": "Mozilla/5.0 (compatible; pega-oferta)", Accept: "text/html" },
+    });
+    if (!resposta.ok) return falhou(res, "O Telegram", resposta.status);
+    const posts = lerPostsDaPrevia(await resposta.text());
+    if (posts.length === 0) {
+      res.erro = "Canal sem prévia pública. Use o link de um canal público (t.me/nome); grupo e canal privado não funcionam.";
+      return res;
+    }
+
+    const db = bancoTelegramPublico();
+    const cursor = db.prepare("SELECT ultimo_post FROM telegram_publico WHERE fonte_id = ?").get(fonte.id) as
+      | { ultimo_post: number }
+      | undefined;
+    const novos = posts.filter((p) =>
+      cursor ? p.id > cursor.ultimo_post : Boolean(p.data) && Date.parse(p.data) >= agora - JANELA_PRIMEIRA_LEITURA_MS
+    );
+    res.lidas = novos.length;
+
+    const insertStmt = db.prepare(`
+      INSERT INTO ofertas (
+        id, marca_id, fonte_id, titulo, loja, preco, preco_antigo, desconto_pct,
+        cupom, url_original, url_afiliado, imagem_url, hash_dedup, status,
+        cliques, exemplo, origem_label, texto_original, criado_em, enviada_em
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'nova', 0, 0, ?, ?, ?, NULL)
+    `);
+
+    for (const post of novos) {
+      const oferta = await parsearTextoOferta(post.texto, marca, true);
+      // Recado, enquete, sorteio: sem preco e sem cupom nao e oferta
+      if (oferta.preco <= 0 && !oferta.cupom) {
+        res.filtradas++;
+        continue;
+      }
+      // So link oficial de loja (Amazon, Mercado Livre, Shopee, AliExpress)
+      if (!ehLojaOficial(oferta.loja) || !passaNosFiltros(oferta.titulo, oferta.preco, marca)) {
+        res.filtradas++;
+        continue;
+      }
+      if (jaExisteRecente(oferta.hash_dedup, oferta.titulo, oferta.url_original, { origem: fonte.nome, preco: oferta.preco, cupom: oferta.cupom })) {
+        res.duplicadas++;
+        continue;
+      }
+      const liberar = reservarDedup(oferta.hash_dedup, oferta.titulo);
+      try {
+        insertStmt.run(
+          gerarId("ofr"),
+          marca.id,
+          fonte.id,
+          oferta.titulo.slice(0, 140),
+          oferta.loja,
+          oferta.preco,
+          oferta.preco_antigo,
+          oferta.desconto_pct,
+          oferta.cupom,
+          oferta.url_original,
+          oferta.url_afiliado,
+          // A foto da loja vem primeiro; a do post serve quando a loja nao deixa ler a pagina
+          oferta.imagem_url || post.foto,
+          oferta.hash_dedup,
+          fonte.nome,
+          post.texto.slice(0, 2000),
+          post.data ? new Date(post.data).toISOString() : new Date().toISOString()
+        );
+        if (oferta.cupom) registrarCupomAutomatico(oferta.cupom, oferta.loja, oferta.titulo);
+        if (oferta.preco > 0) registrarPrecoHistorico(oferta.hash_dedup, oferta.preco);
+        res.novas++;
+      } finally {
+        liberar();
+      }
+    }
+
+    db.prepare(
+      "INSERT INTO telegram_publico (fonte_id, ultimo_post) VALUES (?, ?) ON CONFLICT(fonte_id) DO UPDATE SET ultimo_post = MAX(ultimo_post, excluded.ultimo_post)"
+    ).run(fonte.id, posts[posts.length - 1].id);
+    return res;
+  } catch (err) {
+    res.erro = err instanceof Error ? err.message : "Erro ao ler o canal do Telegram.";
     return res;
   }
 }
@@ -786,83 +829,26 @@ export async function coletarFonteRss(fonte: Fonte): Promise<ResultadoColeta> {
     return res;
   }
 
-  // Roteamento automatico para Promobit (ofertas + cupons ao vivo), Awin Promotions API e Canais Publicos do Telegram
+  // Site de terceiro (agregador): so coleta se o usuario ligou e assumiu a responsabilidade (TERMOS.md)
+  if (ehFonteDeTerceiro(fonte.url) && !fontesTerceirosLiberadas()) {
+    res.erro = "Fonte de site de terceiro desligada. Para usar, ligue em Fontes (voce assume a responsabilidade).";
+    return res;
+  }
+
+  // Roteamento automatico para Promobit (ofertas + cupons ao vivo) e Awin Promotions API
   if (/promobit\.com\.br/i.test(fonte.url)) {
     return coletarPromobit(fonte, marca);
   }
-  if (/api\.awin\.com\/publisher\//i.test(fonte.url)) {
-    return coletarAwinPromotions(fonte, marca);
+  if (/pechinchou\.com\.br/i.test(fonte.url)) {
+    return coletarPechinchou(fonte, marca);
   }
-  const slugTg = canalTelegramDaUrl(fonte.url);
-  if (slugTg) {
-    try {
-      const rTg = await fetch(urlPreviaTelegram(slugTg), {
-        headers: {
-          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0 Safari/537.36",
-          Accept: "text/html",
-        },
-        signal: AbortSignal.timeout(8000),
-      });
-      if (!rTg.ok) {
-        res.erro = `Telegram retornou HTTP ${rTg.status}.`;
-        return res;
-      }
-      const posts = lerPostsDaPrevia(await rTg.text()).reverse();
-      res.lidas = posts.length;
-      getDbV4();
-      const insertStmt = db.prepare(`
-        INSERT INTO ofertas (
-          id, marca_id, fonte_id, titulo, loja, preco, preco_antigo, desconto_pct,
-          cupom, url_original, url_afiliado, imagem_url, hash_dedup, status,
-          cliques, exemplo, origem_label, texto_original, criado_em, captada_em, enviada_em
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'nova', 0, 0, ?, ?, ?, ?, NULL)
-      `);
-      const limite3h = Date.now() - 3 * 3600_000;
-      const { parsearTextoOferta } = await import("./parser");
-      for (const post of posts.slice(0, 10)) {
-        const pubMs = post.data ? Date.parse(post.data) : Date.now();
-        if (pubMs > 0 && pubMs < limite3h) {
-          res.filtradas++;
-          continue;
-        }
-        const parseada = await parsearTextoOferta(post.texto, marca);
-        if (!parseada.url_original) continue;
-        if (jaExisteRecente(parseada.hash_dedup, parseada.titulo, parseada.url_original)) {
-          res.duplicadas++;
-          continue;
-        }
-        const agoraIso = new Date().toISOString();
-        insertStmt.run(
-          gerarId("ofr"),
-          marca.id,
-          fonte.id,
-          parseada.titulo.slice(0, 140),
-          parseada.loja,
-          parseada.preco,
-          parseada.preco_antigo,
-          parseada.desconto_pct,
-          parseada.cupom,
-          parseada.url_original,
-          parseada.url_afiliado,
-          parseada.imagem_url || post.foto,
-          parseada.hash_dedup,
-          `Telegram · @${slugTg}`,
-          post.texto.slice(0, 500),
-          post.data || agoraIso,
-          agoraIso
-        );
-        res.novas++;
-      }
-      db.prepare("UPDATE fontes SET ultima_coleta = ?, total_coletadas = total_coletadas + ? WHERE id = ?").run(
-        new Date().toISOString(),
-        res.novas,
-        fonte.id
-      );
-      return res;
-    } catch (err) {
-      res.erro = err instanceof Error ? err.message : "Erro ao ler canal publico do Telegram.";
-      return res;
-    }
+  if (/api\.awin\.com\/publisher\//i.test(fonte.url)) {
+    return coletarAwinPromotions(fonte);
+  }
+  // Canal publico do Telegram (t.me/canal): le a previa publica, sem login nem numero
+  const canalTelegram = /^(https?:\/\/)?(www\.)?(t|telegram)\.me\//i.test(fonte.url) ? canalTelegramDaUrl(fonte.url) : null;
+  if (canalTelegram) {
+    return coletarTelegramPublico(fonte, marca, canalTelegram);
   }
 
   if (fonte.tipo !== "rss") {
@@ -873,42 +859,31 @@ export async function coletarFonteRss(fonte: Fonte): Promise<ResultadoColeta> {
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 10000);
-    const response = await fetch(fonte.url, {
+    const response = await fetchSeguro(fonte.url, {
       signal: controller.signal,
       headers: {
-        "User-Agent": "Acha-Tudo/1.0",
+        "User-Agent": "pega-oferta/1.0 (+https://github.com/pega-oferta)",
         Accept: "application/rss+xml, application/xml, text/xml, */*",
       },
     });
     clearTimeout(timer);
 
-    if (!response.ok) {
-      res.erro = `HTTP ${response.status} ao ler o feed.`;
-      return res;
-    }
+    if (!response.ok) return falhou(res, "O site", response.status);
 
     const xml = await response.text();
     const itens = xml.match(/<(?:item|entry)[\s\S]*?<\/(?:item|entry)>/gi) || [];
-    const limiteItens = itens.slice(0, 8);
+    const limiteItens = itens.slice(0, 15);
     res.lidas = limiteItens.length;
-    const limiteIdadeRssMs = Date.now() - 3 * 3600_000;
 
-    getDbV4();
     const insertStmt = db.prepare(`
       INSERT INTO ofertas (
         id, marca_id, fonte_id, titulo, loja, preco, preco_antigo, desconto_pct,
         cupom, url_original, url_afiliado, imagem_url, hash_dedup, status,
-        cliques, exemplo, origem_label, texto_original, criado_em, captada_em, enviada_em
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'nova', 0, 0, ?, ?, ?, ?, NULL)
+        cliques, exemplo, origem_label, texto_original, criado_em, enviada_em
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'nova', 0, 0, ?, ?, ?, NULL)
     `);
 
     for (const bloco of limiteItens) {
-      const pubDatePre = extrairTagXml(bloco, "pubDate") || extrairTagXml(bloco, "updated");
-      const pubMsPre = pubDatePre ? Date.parse(pubDatePre) : 0;
-      if (pubMsPre > 0 && pubMsPre < limiteIdadeRssMs) {
-        res.filtradas++;
-        continue;
-      }
       const titulo = limparTituloOferta(extrairTagXml(bloco, "title"));
       const descricao =
         extrairTagXml(bloco, "description") || extrairTagXml(bloco, "summary");
@@ -924,45 +899,44 @@ export async function coletarFonteRss(fonte: Fonte): Promise<ResultadoColeta> {
       const cupom = extrairCupom(textoCombinado);
       let imagem = extrairImagemXml(bloco);
 
+      // Noticia nao e oferta: sem preco e sem cupom nao entra na fila
+      if (preco <= 0 && !cupom) {
+        res.filtradas++;
+        continue;
+      }
+
       if (!passaNosFiltros(titulo, preco, marca)) {
         res.filtradas++;
         continue;
       }
 
-      const urlExpandida = await resolverLinkLojaReal(link, bloco);
-      const conv = await finalizarLinkAfiliado(converterLinkAfiliado(urlExpandida, marca), urlExpandida);
-
-      // Se veio de portal de noticias (Canaltech, Adrenaline, etc.) e nao tem link de loja real, ignora materias comuns
-      if (RE_FONTE_INTERMEDIARIA.test(urlExpandida) || (RE_FONTE_INTERMEDIARIA.test(link) && conv.loja === "outra")) {
-        res.filtradas++;
-        continue;
-      }
-
+      const urlExpandida = await desencurtarUrl(link);
       if (!imagem) {
         const meta = await extrairMetadadosUrl(urlExpandida);
         imagem = meta.imagemUrl;
-      } else {
-        imagem = otimizarImagemProduto(imagem);
       }
       const hashDedup = extrairHashDedup(urlExpandida, titulo);
 
-      if (jaExisteRecente(hashDedup, titulo, urlExpandida)) {
+      if (jaExisteRecente(hashDedup, titulo, urlExpandida, { origem: fonte.nome, preco, cupom })) {
         res.duplicadas++;
         continue;
       }
       const liberarRss = reservarDedup(hashDedup, titulo);
 
-      const lojaFinal =
-        conv.loja !== "outra"
-          ? conv.loja
-          : fonte.loja_padrao || "outra";
+      const conv = await finalizarLinkAfiliado(converterLinkAfiliado(urlExpandida, marca), urlExpandida);
+      // So link oficial de loja (Amazon, Mercado Livre, Shopee, AliExpress)
+      if (!ehLojaOficial(conv.loja)) {
+        res.filtradas++;
+        if (typeof liberarRss === "function") liberarRss();
+        continue;
+      }
+      const lojaFinal = conv.loja;
 
-      const agoraRss = new Date().toISOString();
       const pubDate = extrairTagXml(bloco, "pubDate") || extrairTagXml(bloco, "updated");
       const criadoEm =
         pubDate && !Number.isNaN(Date.parse(pubDate))
           ? new Date(pubDate).toISOString()
-          : agoraRss;
+          : new Date().toISOString();
 
       insertStmt.run(
         gerarId("ofr"),
@@ -980,8 +954,7 @@ export async function coletarFonteRss(fonte: Fonte): Promise<ResultadoColeta> {
         hashDedup,
         fonte.nome,
         textoCombinado.slice(0, 500),
-        criadoEm,
-        agoraRss
+        criadoEm
       );
       if (cupom) registrarCupomAutomatico(cupom, lojaFinal, titulo);
       if (preco > 0) registrarPrecoHistorico(hashDedup, preco);
@@ -989,9 +962,6 @@ export async function coletarFonteRss(fonte: Fonte): Promise<ResultadoColeta> {
       if (typeof liberarRss === 'function') liberarRss();
     }
 
-    db.prepare(
-      "UPDATE fontes SET ultima_coleta = ?, total_coletadas = total_coletadas + ? WHERE id = ?"
-    ).run(new Date().toISOString(), res.novas, fonte.id);
 
     return res;
   } catch (err) {

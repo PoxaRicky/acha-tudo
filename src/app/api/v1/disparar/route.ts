@@ -1,37 +1,53 @@
 import { NextResponse } from "next/server";
-import { autenticarApiV1 } from "@/lib/api-tokens";
-import { getDb, type Marca, type Oferta } from "@/lib/db";
-import { dispararOferta } from "@/lib/disparador";
-import { formatarMensagemOferta } from "@/lib/parser";
+import { lerCorpo } from "@/lib/corpo";
+import { entrarNaApi } from "@/lib/api-tokens";
+import { dispararOferta, dispararOfertaEmGrupos, emModoTeste, MSG_MODO_TESTE } from "@/lib/disparador";
+import { canalDoDestino } from "@/lib/canais";
+import { getDb } from "@/lib/db";
+import { oQueEstaSeguro } from "@/lib/pausas";
+import { cabecalhosWhatsapp } from "@/lib/segredo-interno";
 
 export const dynamic = "force-dynamic";
 
 const WA_URL = (process.env.WHATSAPP_URL || "http://127.0.0.1:4320").replace(/\/+$/, "");
 
 export async function POST(req: Request) {
-  if (!autenticarApiV1(req).ok) {
-    return NextResponse.json(
-      { erro: "Token de API invalido ou ausente. Envie Authorization: Bearer po_live_..." },
-      { status: 401 }
-    );
-  }
+  const acesso = entrarNaApi(req, "enviar");
+  if (acesso instanceof Response) return acesso;
 
-  const body = (await req.json().catch(() => ({}))) as {
+  const body = await lerCorpo<{
     oferta_id?: string;
     destinos?: string[];
     instancia?: string;
     texto?: string;
     imagem_url?: string;
     ignorar_travas?: boolean;
-  };
+  }>(req, "oferta_id", "instancia", "texto", "imagem_url");
+
+  // O que voce segurou vale para quem chega de fora, mesmo com ignorar_travas
+  const seguro = acesso.deFora ? oQueEstaSeguro() : null;
+  const pedidos = Array.isArray(body.destinos) ? body.destinos.filter((d): d is string => typeof d === "string") : [];
+  const loja = body.oferta_id && (getDb().prepare("SELECT loja FROM ofertas WHERE id = ?").get(body.oferta_id) as { loja: string } | undefined)?.loja;
+  if (seguro && (seguro.tudo || (loja && seguro.lojas.includes(loja)) || (pedidos.length ? pedidos.some((d) => seguro.grupos.has(d) || seguro.canais.has(canalDoDestino(d))) : seguro.canais.has("whatsapp")))) {
+    return NextResponse.json({ ok: false, erro: "Os envios estão segurados no painel." }, { status: 423 });
+  }
 
   // Caso 1: disparo livre de texto/imagem para um ou mais grupos via API/OpenBot
   if (!body.oferta_id && body.texto?.trim() && Array.isArray(body.destinos) && body.destinos.length > 0) {
+    if (emModoTeste()) {
+      return NextResponse.json({
+        ok: true,
+        simulado: true,
+        detalhe: MSG_MODO_TESTE,
+        resultados: body.destinos.map((destino) => ({ destino, ok: true, simulado: true })),
+      });
+    }
     const resultados = [];
     for (const destino of body.destinos) {
       const r = await fetch(`${WA_URL}/enviar`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        signal: AbortSignal.timeout(100_000),
+        headers: { "Content-Type": "application/json", ...cabecalhosWhatsapp() },
         body: JSON.stringify({
           destino,
           texto: body.texto.trim(),
@@ -56,39 +72,18 @@ export async function POST(req: Request) {
     );
   }
 
+  // Oferta pra grupos escolhidos: mesmo caminho do painel (confere link e tag, respeita o modo
+  // teste e as travas; ignorar_travas: true passa por cima das travas, como o clique manual).
   if (Array.isArray(body.destinos) && body.destinos.length > 0) {
-    const db = getDb();
-    const oferta = db.prepare("SELECT * FROM ofertas WHERE id = ?").get(body.oferta_id) as Oferta | undefined;
-    if (!oferta) return NextResponse.json({ erro: "Oferta nao encontrada." }, { status: 404 });
-    const marca = db.prepare("SELECT * FROM marcas WHERE id = ?").get(oferta.marca_id) as Marca | undefined;
-    const msg = formatarMensagemOferta(
-      oferta,
-      marca?.template_mensagem || "🔥 *{{titulo}}*\n\n💰 {{bloco_preco}}\n{{bloco_cupom}}\n\n🛒 {{link}}"
-    );
-    const resultados = [];
-    for (const destino of body.destinos) {
-      const r = await fetch(`${WA_URL}/enviar`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          destino,
-          texto: msg,
-          ...(body.instancia ? { instancia: body.instancia } : {}),
-          ...(oferta.imagem_url ? { imagem_url: oferta.imagem_url } : {}),
-        }),
-      }).catch(() => null);
-      const d = r ? await r.json().catch(() => ({})) : { ok: false, erro: "WhatsApp offline" };
-      resultados.push({ destino, ok: Boolean(r?.ok && d.ok), ...d });
-    }
-    if (resultados.some((x) => x.ok)) {
-      db.prepare("UPDATE ofertas SET status = 'enviada', enviada_em = ? WHERE id = ?").run(
-        new Date().toISOString(),
-        oferta.id
-      );
-    }
-    return NextResponse.json({ ok: resultados.some((x) => x.ok), mensagem: msg, resultados });
+    const r = await dispararOfertaEmGrupos(body.oferta_id, body.destinos, {
+      instancia: body.instancia,
+      ignorarTravas: Boolean(body.ignorar_travas),
+    });
+    if (!r) return NextResponse.json({ erro: "Oferta nao encontrada." }, { status: 404 });
+    return NextResponse.json(r);
   }
 
   const res = await dispararOferta(body.oferta_id, Boolean(body.ignorar_travas));
+  if (!res) return NextResponse.json({ erro: "Oferta nao encontrada." }, { status: 404 });
   return NextResponse.json(res, { status: res.ok ? 200 : 422 });
 }

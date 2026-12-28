@@ -1,20 +1,31 @@
-import { comContextoUsuario } from "@/lib/auth";
 import { NextResponse } from "next/server";
+import { lerCorpo } from "@/lib/corpo";
 import { getDb, gerarId, type Conexao } from "@/lib/db";
+import { PREFIXO_CONEXAO } from "@/lib/canais";
+import { adicionarGrupo, removerGrupo } from "@/lib/grupos";
+import { ehMascara, mascararSegredo } from "@/lib/segredo-interno";
 
-async function _GET() {
+/** Telegram tem tela e API proprias (/api/telegram). */
+const TIPOS = new Set(["whatsapp_evolution", "whatsapp_zapi", "whatsapp_baileys", "webhook"]);
+
+/** O token salvo nunca volta inteiro para o navegador. */
+function semSegredo(c: Conexao | undefined) {
+  return c ? { ...c, token: mascararSegredo(c.token) } : c;
+}
+
+export async function GET() {
   const db = getDb();
   const conexoes = db
     .prepare("SELECT * FROM conexoes ORDER BY criado_em ASC")
     .all() as unknown as Conexao[];
-  return NextResponse.json({ conexoes });
+  return NextResponse.json({ conexoes: conexoes.map(semSegredo) });
 }
 
-async function _POST(req: Request) {
+export async function POST(req: Request) {
   const db = getDb();
-  const body = (await req.json()) as Partial<Conexao>;
-  if (!body.nome?.trim() || !body.tipo) {
-    return NextResponse.json({ erro: "Nome e tipo obrigatorios." }, { status: 400 });
+  const body = await lerCorpo<Partial<Conexao>>(req, "id", "nome", "tipo", "marca_id", "destino", "endpoint", "token", "instancia");
+  if (!body.nome?.trim() || !TIPOS.has(body.tipo || "")) {
+    return NextResponse.json({ erro: "Informe o nome e o tipo: whatsapp_evolution, whatsapp_zapi, whatsapp_baileys ou webhook." }, { status: 400 });
   }
 
   const marcaPadrao = db
@@ -27,17 +38,20 @@ async function _POST(req: Request) {
     : null;
 
   if (existe) {
+    // Token mascarado ou ausente = manter o que ja esta salvo
+    const tokenAtual = (db.prepare("SELECT token FROM conexoes WHERE id = ?").get(id) as { token: string }).token;
+    const tokenNovo = body.token === undefined || ehMascara(body.token) ? tokenAtual : (body.token || "").trim();
     db.prepare(`
       UPDATE conexoes SET
         nome = ?, tipo = ?, marca_id = ?, destino = ?, endpoint = ?, token = ?, instancia = ?, ativa = ?
       WHERE id = ?
     `).run(
       body.nome.trim(),
-      body.tipo,
+      body.tipo!,
       body.marca_id || marcaPadrao?.id || "mrc_principal",
       (body.destino || "").trim(),
       (body.endpoint || "").trim(),
-      (body.token || "").trim(),
+      tokenNovo,
       (body.instancia || "").trim(),
       body.ativa === 0 ? 0 : 1,
       id
@@ -48,38 +62,29 @@ async function _POST(req: Request) {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'configurada', ?)
     `).run(
       id,
-      body.tipo,
+      body.tipo!,
       body.nome.trim(),
       body.marca_id || marcaPadrao?.id || "mrc_principal",
       (body.destino || "").trim(),
       (body.endpoint || "").trim(),
-      (body.token || "").trim(),
+      ehMascara(body.token) ? "" : (body.token || "").trim(),
       (body.instancia || "").trim(),
       new Date().toISOString()
     );
   }
 
-  const conexao = db.prepare("SELECT * FROM conexoes WHERE id = ?").get(id);
-  return NextResponse.json({ conexao }, { status: existe ? 200 : 201 });
+  // Cada conexao e um destino do WhatsApp, com fila e filtro proprios
+  adicionarGrupo(`${PREFIXO_CONEXAO}${id}`, body.nome.trim(), "");
+  const conexao = db.prepare("SELECT * FROM conexoes WHERE id = ?").get(id) as Conexao | undefined;
+  return NextResponse.json({ conexao: semSegredo(conexao) }, { status: existe ? 200 : 201 });
 }
 
-async function _DELETE(req: Request) {
+export async function DELETE(req: Request) {
   const db = getDb();
   const { searchParams } = new URL(req.url);
   const id = searchParams.get("id");
   if (!id) return NextResponse.json({ erro: "ID obrigatorio." }, { status: 400 });
   db.prepare("DELETE FROM conexoes WHERE id = ?").run(id);
+  removerGrupo(`${PREFIXO_CONEXAO}${id}`);
   return NextResponse.json({ ok: true });
-}
-
-export async function GET(...args: Parameters<typeof _GET>) {
-  return comContextoUsuario(() => _GET(...args));
-}
-
-export async function POST(...args: Parameters<typeof _POST>) {
-  return comContextoUsuario(() => _POST(...args));
-}
-
-export async function DELETE(...args: Parameters<typeof _DELETE>) {
-  return comContextoUsuario(() => _DELETE(...args));
 }

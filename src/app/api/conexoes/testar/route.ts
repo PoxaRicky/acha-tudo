@@ -1,10 +1,11 @@
-import { comContextoUsuario } from "@/lib/auth";
 import { NextResponse } from "next/server";
+import { lerCorpo } from "@/lib/corpo";
+import { EnderecoBloqueado, fetchConexao } from "@/lib/rede-segura";
 import { getDb, type Conexao } from "@/lib/db";
 
-async function _POST(req: Request) {
+export async function POST(req: Request) {
   const db = getDb();
-  const body = (await req.json()) as { id?: string };
+  const body = await lerCorpo<{ id?: string }>(req, "id");
   if (!body.id) {
     return NextResponse.json({ erro: "ID da conexao obrigatorio." }, { status: 400 });
   }
@@ -17,29 +18,12 @@ async function _POST(req: Request) {
   }
 
   try {
-    if (cnx.tipo === "telegram") {
-      if (!cnx.token) {
-        return NextResponse.json({ ok: false, detalhe: "Cole o token do @BotFather primeiro." });
-      }
-      const res = await fetch(`https://api.telegram.org/bot${cnx.token}/getMe`);
-      const data = (await res.json()) as { ok?: boolean; result?: { username?: string }; description?: string };
-      const ok = Boolean(res.ok && data.ok);
-      const status = ok ? "conectada" : "erro";
-      db.prepare("UPDATE conexoes SET ultimo_status = ? WHERE id = ?").run(status, cnx.id);
-      return NextResponse.json({
-        ok,
-        detalhe: ok
-          ? `Bot @${data.result?.username || "ok"} autenticado com sucesso.`
-          : data.description || "Token invalido.",
-      });
-    }
-
     if (cnx.tipo === "whatsapp_evolution") {
       if (!cnx.endpoint || !cnx.instancia || !cnx.token) {
         return NextResponse.json({ ok: false, detalhe: "Preencha URL, instancia e apikey." });
       }
       const base = cnx.endpoint.replace(/\/+$/, "");
-      const res = await fetch(`${base}/instance/connectionState/${encodeURIComponent(cnx.instancia)}`, {
+      const res = await fetchConexao(`${base}/instance/connectionState/${encodeURIComponent(cnx.instancia)}`, {
         headers: { apikey: cnx.token },
       });
       const ok = res.ok;
@@ -56,7 +40,10 @@ async function _POST(req: Request) {
     }
 
     if (cnx.endpoint) {
-      const res = await fetch(cnx.endpoint, { method: "HEAD" }).catch(() => null);
+      const res = await fetchConexao(cnx.endpoint, { method: "HEAD" }).catch((e) => (e instanceof EnderecoBloqueado ? "bloqueado" as const : null));
+      if (res === "bloqueado") {
+        return NextResponse.json({ ok: false, detalhe: "Endereço local ou da rede interna bloqueado. Se a sua API roda na sua rede, coloque PEGA_PERMITIR_ENDPOINT_LOCAL=1 no .env e reinicie." });
+      }
       const ok = Boolean(res);
       db.prepare("UPDATE conexoes SET ultimo_status = ? WHERE id = ?").run(
         ok ? "conectada" : "erro",
@@ -73,11 +60,7 @@ async function _POST(req: Request) {
     db.prepare("UPDATE conexoes SET ultimo_status = 'erro' WHERE id = ?").run(cnx.id);
     return NextResponse.json({
       ok: false,
-      detalhe: err instanceof Error ? err.message : "Erro ao testar conexao.",
+      detalhe: err instanceof EnderecoBloqueado ? "Endereço local ou da rede interna bloqueado. Se a sua API roda na sua rede, coloque PEGA_PERMITIR_ENDPOINT_LOCAL=1 no .env e reinicie." : err instanceof Error ? err.message : "Erro ao testar conexao.",
     });
   }
-}
-
-export async function POST(...args: Parameters<typeof _POST>) {
-  return comContextoUsuario(() => _POST(...args));
 }

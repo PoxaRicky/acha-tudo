@@ -7,9 +7,9 @@ interface GavetaProps {
   aberta: boolean;
   aoFechar?: () => void;
   onFechar?: () => void;
-  sobrelinha?: string;
   titulo: string;
   subtitulo?: string;
+  sobrelinha?: string;
   children: ReactNode;
 }
 
@@ -17,9 +17,9 @@ export function Gaveta({
   aberta,
   aoFechar,
   onFechar,
-  sobrelinha,
   titulo,
   subtitulo,
+  sobrelinha,
   children,
 }: GavetaProps) {
   const fechar = aoFechar || onFechar || (() => {});
@@ -50,9 +50,7 @@ export function Gaveta({
       <aside className="gaveta-entra relative z-10 flex h-full w-full max-w-[480px] flex-col border-l border-linha bg-superficie shadow-2xl">
         <div className="hachura flex items-start justify-between gap-4 border-b border-linha px-6 py-5">
           <div>
-            {sobrelinha && <p className="sobrelinha mb-1">{sobrelinha}</p>}
             <h2 className="font-display text-xl font-bold text-tinta">{titulo}</h2>
-            {subtitulo && <p className="mt-1 text-xs text-tinta-3">{subtitulo}</p>}
           </div>
           <button
             type="button"

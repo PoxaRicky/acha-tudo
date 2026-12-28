@@ -1,210 +1,125 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import zlib from "node:zlib";
 
-const filhos = new Map();
+const filhos = [];
 let encerrando = false;
+const hora = () => new Date().toLocaleTimeString("pt-BR");
+const NO_WINDOWS = process.platform === "win32";
 
-const modoProd = process.argv.includes("--prod") || process.env.NODE_ENV === "production";
+/**
+ * Sobe um servico e nao deixa ele ficar caido: morreu sozinho, volta em seguida (5s, 10s, 20s... ate 1 min; a espera zera
+ * depois de 10 min de pe). Com `vivo`, tambem pergunta se ele responde: processo aberto e travado e derrubado e volta.
+ */
+function subir(nome, comando, args, cwd, vivo = "", quedas = 0) {
+  const inicio = Date.now();
+  // O node direto, sem npm no meio: derrubar o processo derruba ele mesmo, e nao so quem o abriu
+  const proc = spawn(comando, args, { cwd, stdio: "inherit" });
+  const vigia = vivo ? vigiar(nome, proc, vivo) : null;
+  proc.on("error", (e) => console.log(`[${nome}] nao subiu: ${e.message}`));
+  proc.on("close", (code, sinal) => {
+    clearInterval(vigia);
+    const i = filhos.indexOf(proc);
+    if (i >= 0) filhos.splice(i, 1);
+    console.log(`[${nome}] encerrado (codigo ${code ?? sinal ?? 0})`);
+    if (encerrando) return;
+    const seguidas = Date.now() - inicio > 10 * 60_000 ? 0 : quedas + 1;
+    const espera = Math.min(60_000, 5_000 * 2 ** Math.max(0, seguidas - 1));
+    console.log(`[${nome}] ${hora()} caiu; subindo de novo em ${espera / 1000}s...`);
+    setTimeout(() => {
+      if (!encerrando) subir(nome, comando, args, cwd, vivo, seguidas);
+    }, espera);
+  });
+  filhos.push(proc);
+}
+
+/** Pergunta a cada 20 segundos. Depois de 6 sem resposta (2 minutos), o servico travou. */
+function vigiar(nome, proc, url) {
+  let mudo = 0;
+  let respondeu = false;
+  let perguntando = false;
+  return setInterval(async () => {
+    if (perguntando) return;
+    perguntando = true;
+    try {
+      const r = await fetch(url, { signal: AbortSignal.timeout(15_000), cache: "no-store" });
+      await r.arrayBuffer();
+      // Qualquer resposta prova que o processo anda; so o erro 5xx conta como doente
+      if (r.status >= 500) throw new Error(String(r.status));
+      mudo = 0;
+      respondeu = true;
+    } catch {
+      // Enquanto ainda esta subindo pela primeira vez, espera
+      if (respondeu) mudo++;
+    } finally {
+      perguntando = false;
+    }
+    if (mudo < 6) return;
+    mudo = 0;
+    console.log(`[${nome}] ${hora()} parou de responder; reiniciando.`);
+    proc.kill("SIGKILL");
+  }, 20_000);
+}
+
 const raiz = process.cwd();
 const waDir = path.join(raiz, "servicos", "whatsapp");
-const dadosDir = path.join(raiz, "dados");
-const backupsDir = path.join(dadosDir, "backups");
-const logFile = path.join(dadosDir, "acha-tudo.log");
-const appUrl = (process.env.APP_URL || "http://127.0.0.1:3000").replace(/\/+$/, "");
-const waUrl = (process.env.WHATSAPP_URL || "http://127.0.0.1:4320").replace(/\/+$/, "");
+const PAINEL = `http://127.0.0.1:${process.env.PORT || 3000}/api/vivo`;
+const ZAP = `http://127.0.0.1:${process.env.WHATSAPP_PORT || 4320}/status`;
+/** So para mexer no codigo: recarrega sozinho, mas monta cada tela na hora do clique e fica bem mais lento. */
+const desenvolvimento = process.argv.includes("--dev");
 
-function subir(nome, comando, args, cwd) {
-  let reinicios = 0;
-  let janelaInicio = Date.now();
-
-  const iniciar = () => {
-    if (encerrando) return;
-    const proc = spawn(comando, args, {
-      cwd,
-      stdio: "inherit",
-      shell: process.platform === "win32",
-    });
-    filhos.set(nome, proc);
-
-    proc.on("exit", (code) => {
-      if (encerrando) return;
-      console.log(`[${nome}] encerrado (codigo ${code ?? 0})`);
-      const agora = Date.now();
-      if (agora - janelaInicio > 3600_000) {
-        janelaInicio = agora;
-        reinicios = 0;
-      }
-      reinicios++;
-      if (reinicios <= 10) {
-        console.log(`[${nome}] reiniciando em 5s (tentativa ${reinicios}/10)...`);
-        setTimeout(iniciar, 5_000);
-      } else {
-        console.error(`[${nome}] limite de reinicios na hora atingido.`);
-      }
-    });
-  };
-
-  iniciar();
+/** A data mais nova entre os arquivos que entram na montagem. */
+function maisNovo(alvo) {
+  let info;
+  try {
+    info = fs.statSync(alvo);
+  } catch {
+    return 0;
+  }
+  if (!info.isDirectory()) return info.mtimeMs;
+  return fs.readdirSync(alvo).reduce((m, nome) => Math.max(m, maisNovo(path.join(alvo, nome))), info.mtimeMs);
 }
 
-function rotacionarLog() {
+/** Monta o painel quando ainda nao foi montado ou quando o codigo mudou (atualizacao). Depois disso abre direto. */
+function montarSePreciso() {
+  const montado = maisNovo(path.join(raiz, ".next", "BUILD_ID"));
+  const fontes = ["src", "public", "package-lock.json", "next.config.ts", "postcss.config.mjs", ".env", ".env.local", ".env.production"];
+  if (montado && montado > Math.max(...fontes.map((f) => maisNovo(path.join(raiz, f))))) return true;
+  console.log("[tudo] Preparando o painel (so na primeira vez e depois de atualizar; leva um ou dois minutos)...");
+  const r = spawnSync("npm", ["run", "build"], { cwd: raiz, stdio: "inherit", shell: NO_WINDOWS });
+  return r.status === 0;
+}
+
+const pronto = !desenvolvimento && montarSePreciso();
+if (!desenvolvimento && !pronto) console.log("[tudo] Nao deu para preparar o painel. Subindo no modo de desenvolvimento, que e mais lento.");
+
+console.log(`[tudo] Subindo pega-oferta${pronto ? "" : " (desenvolvimento)"}: painel + WhatsApp...`);
+subir("web", process.execPath, [path.join(raiz, "node_modules", "next", "dist", "bin", "next"), pronto ? "start" : "dev", "-H", "127.0.0.1"], raiz, pronto ? PAINEL : "");
+
+// No Mac, o computador dormindo derruba o WhatsApp e para tudo. Enquanto o pega estiver rodando,
+// o caffeinate impede o Mac de dormir sozinho (a tela ainda apaga). PEGA_DEIXAR_DORMIR=1 desliga.
+if (process.platform === "darwin" && process.env.PEGA_DEIXAR_DORMIR !== "1") {
   try {
-    if (!fs.existsSync(logFile)) return;
-    const st = fs.statSync(logFile);
-    if (st.size > 2 * 1024 * 1024) {
-      const oldLog = `${logFile}.old`;
-      if (fs.existsSync(oldLog)) fs.unlinkSync(oldLog);
-      fs.copyFileSync(logFile, oldLog);
-      fs.truncateSync(logFile, 0);
-      console.log("[log] acha-tudo.log rotacionado (>2MB).");
-    }
+    const cafe = spawn("caffeinate", ["-i", "-s", "-w", String(process.pid)], { stdio: "ignore" });
+    cafe.on("error", () => {});
+    cafe.unref();
+    console.log("[tudo] Mac acordado enquanto o pega roda (caffeinate).");
   } catch {
-    /* ignora erro de rotacao */
+    /* sem caffeinate segue normal */
   }
 }
-
-function fazerBackupBancos() {
-  try {
-    if (!fs.existsSync(dadosDir)) return;
-    const hoje = new Date().toISOString().slice(0, 10);
-    fs.mkdirSync(backupsDir, { recursive: true });
-
-    const arquivos = fs.readdirSync(dadosDir).filter((f) => f.endsWith(".db"));
-    for (const arq of arquivos) {
-      const destino = path.join(backupsDir, `${arq.replace(/\.db$/, "")}-${hoje}.db.gz`);
-      if (fs.existsSync(destino)) continue;
-      const dados = fs.readFileSync(path.join(dadosDir, arq));
-      const gz = zlib.gzipSync(dados, { level: 6 });
-      fs.writeFileSync(destino, gz);
-      console.log(`[backup] ${path.basename(destino)} salvo (${Math.round(gz.length / 1024)} KB)`);
-    }
-
-    // Mantem apenas os 14 arquivos de backup mais recentes
-    const todosBackups = fs
-      .readdirSync(backupsDir)
-      .filter((f) => f.endsWith(".db.gz"))
-      .map((f) => ({ nome: f, mtime: fs.statSync(path.join(backupsDir, f)).mtimeMs }))
-      .sort((a, b) => b.mtime - a.mtime);
-    for (const antigo of todosBackups.slice(14)) {
-      fs.unlinkSync(path.join(backupsDir, antigo.nome));
-    }
-  } catch {
-    /* ignora erro de backup */
-  }
-}
-
-console.log(
-  `[tudo] Subindo Acha-Tudo (${modoProd ? "PRODUCAO - baixo CPU" : "dev"} + WhatsApp QR + Coletor + Piloto)...`
-);
-subir("web", "npm", ["run", modoProd ? "start" : "dev"], raiz);
 
 if (fs.existsSync(path.join(waDir, "node_modules"))) {
-  subir("whatsapp", "npm", ["start"], waDir);
+  subir("whatsapp", process.execPath, ["--import", "tsx", "src/index.ts"], waDir, ZAP);
 } else {
   console.log("[tudo] servicos/whatsapp nao instalado. Rode: cd servicos/whatsapp && npm install");
 }
 
-// Loop unico e leve (45s) para evitar multiplos timers concorrentes e poupar CPU
-let rodando = false;
-let ultimaColeta = 0;
-let ultimoDisparo = 0;
-let ultimoCheckWa = 0;
-let ultimaManutencao = 0;
-const estadosWaAnteriores = new Map();
-
-async function cicloUnico() {
-  if (rodando || encerrando) return;
-  rodando = true;
-  const agora = Date.now();
-
-  try {
-    // Manutencao leve a cada 30 min (rotacao de log + backup diario)
-    if (agora - ultimaManutencao > 30 * 60_000) {
-      ultimaManutencao = agora;
-      rotacionarLog();
-      fazerBackupBancos();
-    }
-
-    // 1. Consulta estado da automacao (1 unica chamada HTTP)
-    const autoRes = await fetch(`${appUrl}/api/automacao`);
-    if (autoRes.ok) {
-      const autoData = await autoRes.json().catch(() => ({}));
-      const cfg = autoData?.config;
-
-      if (cfg?.ativo) {
-        if (cfg.coletar_rss && agora - ultimaColeta >= 120_000) {
-          ultimaColeta = agora;
-          const colRes = await fetch(`${appUrl}/api/fontes/coletar`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ automatico: true }),
-          });
-          if (colRes.ok) {
-            const out = await colRes.json().catch(() => ({}));
-            if (out?.novas > 0) {
-              console.log(`[coletor] +${out.novas} novas ofertas (${out.duplicadas || 0} duplicadas barradas)`);
-            }
-          }
-        }
-
-        const intervaloMs = Math.max(1, Number(cfg.intervalo_minutos) || 5) * 60_000;
-        if (agora - ultimoDisparo >= intervaloMs) {
-          ultimoDisparo = agora;
-          const run = await fetch(`${appUrl}/api/automacao`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ forcar: false, pular_coleta: true }),
-          });
-          const out = await run.json().catch(() => ({}));
-          if (out?.executado) {
-            console.log(`[piloto] Ciclo concluido: ${out.detalhe}`);
-          }
-        }
-      }
-    }
-
-    // 2. Monitor de desconexao do WhatsApp a cada 60s
-    if (agora - ultimoCheckWa >= 60_000) {
-      ultimoCheckWa = agora;
-      const waRes = await fetch(`${waUrl}/status`).catch(() => null);
-      if (waRes?.ok) {
-        const waData = await waRes.json().catch(() => ({}));
-        const lista = Array.isArray(waData?.instancias) ? waData.instancias : [];
-        for (const inst of lista) {
-          const prev = estadosWaAnteriores.get(inst.id);
-          estadosWaAnteriores.set(inst.id, inst.estado);
-          if (prev === "conectado" && (inst.estado === "desconectado" || inst.estado === "aguardando_qr")) {
-            console.log(`[whatsapp-alerta] Instancia ${inst.nome} caiu para ${inst.estado}`);
-            await fetch(`${appUrl}/api/whatsapp/alerta`, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                instancia: inst.id,
-                nome: inst.nome,
-                estado: inst.estado,
-              }),
-            }).catch(() => {});
-          }
-        }
-      }
-    }
-  } catch {
-    /* servidor ainda subindo */
-  } finally {
-    rodando = false;
-  }
-}
-
-const inicioTimer = setTimeout(cicloUnico, 8_000);
-const timerUnico = setInterval(cicloUnico, 45_000);
+// Busca, conferencia e envio rodam dentro do proprio painel (src/instrumentation-node.ts).
 
 function encerrar() {
   encerrando = true;
-  clearTimeout(inicioTimer);
-  clearInterval(timerUnico);
-  for (const p of filhos.values()) {
+  for (const p of filhos) {
     try {
       p.kill();
     } catch {

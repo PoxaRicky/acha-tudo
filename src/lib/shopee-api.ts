@@ -45,15 +45,52 @@ export function salvarCredenciaisShopee(appId: string, secret?: string) {
   cache.clear();
 }
 
+/** Chamada assinada na Open API da Shopee (o mesmo jeito do link curto). */
+export async function consultaShopee<T>(
+  query: string,
+  cred = credenciaisShopee(),
+  tempoMs = 15_000
+): Promise<{ ok: true; data: T } | { ok: false; erro: string }> {
+  if (!cred) return { ok: false, erro: "AppID e Secret da Shopee não configurados." };
+  const payload = JSON.stringify({ query });
+  const timestamp = Math.floor(Date.now() / 1000);
+  const assinatura = crypto.createHash("sha256").update(`${cred.appId}${timestamp}${payload}${cred.secret}`).digest("hex");
+  try {
+    const res = await fetch(ENDPOINT, {
+      method: "POST",
+      signal: AbortSignal.timeout(tempoMs),
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `SHA256 Credential=${cred.appId}, Timestamp=${timestamp}, Signature=${assinatura}`,
+      },
+      body: payload,
+    });
+    const d = (await res.json().catch(() => ({}))) as { data?: T; errors?: Array<{ message?: string }> };
+    if (d.errors?.length) return { ok: false, erro: d.errors[0].message || "Erro na Shopee." };
+    if (!res.ok || !d.data) return { ok: false, erro: `Shopee respondeu ${res.status}.` };
+    return { ok: true, data: d.data };
+  } catch (e) {
+    return { ok: false, erro: e instanceof Error ? e.message : "Falha ao falar com a Shopee." };
+  }
+}
+
+/** Sub-ID: so letras e numeros (o mesmo que a Shopee aceita). */
+function limparSub(v: string) {
+  return v.replace(/[^A-Za-z0-9]/g, "").slice(0, 40);
+}
+
 export async function gerarLinkCurtoShopee(
   originUrl: string,
-  cred = credenciaisShopee()
+  cred = credenciaisShopee(),
+  subIds: string[] = ["pegaoferta"]
 ): Promise<{ ok: true; link: string } | { ok: false; erro: string }> {
   if (!cred) return { ok: false, erro: "AppID e Secret da Shopee não configurados." };
-  const emCache = cache.get(originUrl);
+  const subs = subIds.map(limparSub).filter(Boolean).slice(0, 5);
+  const chaveCache = `${subs.join(",")}|${originUrl}`;
+  const emCache = cache.get(chaveCache);
   if (emCache) return { ok: true, link: emCache };
 
-  const query = `mutation{generateShortLink(input:{originUrl:${JSON.stringify(originUrl)},subIds:["pegaoferta"]}){shortLink}}`;
+  const query = `mutation{generateShortLink(input:{originUrl:${JSON.stringify(originUrl)},subIds:${JSON.stringify(subs)}}){shortLink}}`;
   const payload = JSON.stringify({ query });
   const timestamp = Math.floor(Date.now() / 1000);
   const assinatura = crypto
@@ -81,7 +118,7 @@ export async function gerarLinkCurtoShopee(
     const link = d.data?.generateShortLink?.shortLink;
     if (link) {
       if (cache.size > 2000) cache.clear();
-      cache.set(originUrl, link);
+      cache.set(chaveCache, link);
       return { ok: true, link };
     }
     return { ok: false, erro: d.errors?.[0]?.message || `Shopee respondeu ${res.status}.` };
@@ -99,22 +136,63 @@ export async function finalizarLinkAfiliado<
 >(conv: T, urlProduto: string): Promise<T> {
   if (conv.loja !== "shopee" || !credenciaisShopee()) return conv;
   let limpa = urlProduto;
-  const mShopee =
-    urlProduto.match(/-i\.(\d+)\.(\d+)/) ||
-    urlProduto.match(/\/(?:product|opaanlp)\/(\d+)\/(\d+)/);
-  if (mShopee) {
-    limpa = `https://shopee.com.br/product/${mShopee[1]}/${mShopee[2]}`;
-  } else {
-    try {
-      const u = new URL(urlProduto);
-      for (const p of ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term", "af_siteid", "sp_atk", "xptdk", "mmp_pid", "uls_trackid", "gads_t_sig", "extraParams"]) {
-        u.searchParams.delete(p);
-      }
-      limpa = u.toString();
-    } catch {
-      /* usa como veio */
+  try {
+    const u = new URL(urlProduto);
+    for (const p of ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term", "af_siteid", "sp_atk", "xptdk"]) {
+      u.searchParams.delete(p);
     }
+    limpa = u.toString();
+  } catch {
+    /* usa como veio */
   }
   const r = await gerarLinkCurtoShopee(limpa);
   return r.ok ? { ...conv, urlAfiliado: r.link, convertido: true } : conv;
+}
+
+/** shopId e itemId do link da Shopee: "-i.<loja>.<item>", "/product/<loja>/<item>" ou "/<nome-da-loja>/<loja>/<item>". */
+export function idsProdutoShopee(urlStr: string): { shopId: string; itemId: string } | null {
+  let url: URL;
+  try {
+    url = new URL(urlStr);
+  } catch {
+    return null;
+  }
+  if (!/(^|\.)shopee\.com\.br$/i.test(url.hostname)) return null;
+  const m =
+    url.pathname.match(/-i\.(\d{3,15})\.(\d{3,20})(?:[/?#]|$)/) ||
+    url.pathname.match(/^\/product\/(\d{3,15})\/(\d{3,20})\/?$/) ||
+    url.pathname.match(/^\/[^/]+\/(\d{3,15})\/(\d{3,20})\/?$/);
+  return m ? { shopId: m[1], itemId: m[2] } : null;
+}
+
+/** Faixa de preco do produto pela Open API (muda com a variacao). null = sem credencial ou a API nao respondeu. */
+export async function precoProdutoShopee(urlStr: string): Promise<{ existe: boolean; menor: number; maior: number } | null> {
+  const ids = idsProdutoShopee(urlStr);
+  const cred = credenciaisShopee();
+  if (!ids || !cred) return null;
+  const r = await consultaShopee<{ productOfferV2?: { nodes?: Array<{ priceMin?: string; priceMax?: string }> } }>(
+    `query{productOfferV2(shopId:${ids.shopId},itemId:${ids.itemId},limit:1){nodes{priceMin priceMax}}}`,
+    cred,
+    8_000
+  );
+  if (!r.ok) return null;
+  const no = r.data.productOfferV2?.nodes?.[0];
+  return { existe: Boolean(no), menor: Number(no?.priceMin) || 0, maior: Number(no?.priceMax) || 0 };
+}
+
+/**
+ * Foto oficial do produto pela Open API de afiliados (a pagina da Shopee nao entrega a foto sem
+ * navegador). So funciona com AppID/Secret configurados em Contas de Afiliado.
+ */
+export async function fotoProdutoShopee(urlStr: string): Promise<string> {
+  const ids = idsProdutoShopee(urlStr);
+  const cred = credenciaisShopee();
+  if (!ids || !cred) return "";
+  const r = await consultaShopee<{ productOfferV2?: { nodes?: Array<{ imageUrl?: string }> } }>(
+    `query{productOfferV2(shopId:${ids.shopId},itemId:${ids.itemId},limit:1){nodes{imageUrl}}}`,
+    cred,
+    8_000
+  );
+  const imagem = r.ok ? r.data.productOfferV2?.nodes?.[0]?.imageUrl || "" : "";
+  return /^https:\/\//i.test(imagem) ? imagem : "";
 }

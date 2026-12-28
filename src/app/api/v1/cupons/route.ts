@@ -1,17 +1,14 @@
 import { NextResponse } from "next/server";
-import { autenticarApiV1 } from "@/lib/api-tokens";
+import { lerCorpo } from "@/lib/corpo";
+import { entrarNaApi } from "@/lib/api-tokens";
 import { getDbV3 } from "@/lib/db-v3";
 import { registrarCupomAutomatico } from "@/lib/scraper-og";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: Request) {
-  if (!autenticarApiV1(req).ok) {
-    return NextResponse.json(
-      { erro: "Token de API invalido ou ausente. Envie Authorization: Bearer po_live_..." },
-      { status: 401 }
-    );
-  }
+  const acesso = entrarNaApi(req, "ler");
+  if (acesso instanceof Response) return acesso;
   const db = getDbV3();
   const cupons = db
     .prepare("SELECT * FROM cupons ORDER BY criado_em DESC LIMIT 50")
@@ -20,17 +17,13 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
-  if (!autenticarApiV1(req).ok) {
-    return NextResponse.json(
-      { erro: "Token de API invalido ou ausente. Envie Authorization: Bearer po_live_..." },
-      { status: 401 }
-    );
-  }
-  const body = (await req.json().catch(() => ({}))) as {
+  const acesso = entrarNaApi(req, "fila");
+  if (acesso instanceof Response) return acesso;
+  const body = await lerCorpo<{
     codigo?: string;
     loja?: string;
     descricao?: string;
-  };
+  }>(req, "codigo", "loja", "descricao");
   if (!body.codigo?.trim()) {
     return NextResponse.json({ erro: "Campo codigo obrigatorio." }, { status: 400 });
   }

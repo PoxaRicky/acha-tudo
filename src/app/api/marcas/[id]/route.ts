@@ -1,19 +1,23 @@
-import { comContextoUsuario } from "@/lib/auth";
-import { normalizarTagMercadoLivre } from "@/lib/afiliado";
+import { erroTagMercadoLivre, normalizarTagMercadoLivre } from "@/lib/afiliado";
 import { NextResponse } from "next/server";
+import { lerCorpo } from "@/lib/corpo";
 import { getDb, type Marca } from "@/lib/db";
 
-async function _PATCH(
+export async function PATCH(
   req: Request,
   context: { params: Promise<{ id: string }> }
 ) {
   const { id } = await context.params;
   const db = getDb();
-  const body = (await req.json()) as Partial<Marca>;
+  const body = await lerCorpo<Partial<Marca>>(req, "nome", "nichos", "palavras_bloqueadas", "amazon_tag", "shopee_id", "mercadolivre_tag", "aliexpress_id", "awin_id", "template_mensagem");
 
   const atual = db.prepare("SELECT * FROM marcas WHERE id = ?").get(id) as Marca | undefined;
   if (!atual) {
     return NextResponse.json({ erro: "Marca nao encontrada." }, { status: 404 });
+  }
+  const erroMl = erroTagMercadoLivre(body.mercadolivre_tag);
+  if (body.mercadolivre_tag !== undefined && erroMl) {
+    return NextResponse.json({ erro: erroMl }, { status: 400 });
   }
 
   db.prepare(`
@@ -47,8 +51,4 @@ async function _PATCH(
 
   const marca = db.prepare("SELECT * FROM marcas WHERE id = ?").get(id);
   return NextResponse.json({ marca });
-}
-
-export async function PATCH(...args: Parameters<typeof _PATCH>) {
-  return comContextoUsuario(() => _PATCH(...args));
 }

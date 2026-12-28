@@ -9,21 +9,15 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@whiskeysockets/baileys": "^7.0.0-rc.2",
+    "@whiskeysockets/baileys": "7.2.4",
     "pino": "^9.7.0",
     "qrcode": "^1.5.4",
-    "sharp": "^0.35.6",
-    "zod": "^3.25.0"
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
     "@types/qrcode": "^1.5.5",
     "tsx": "^4.19.4",
     "typescript": "^5.8.3"
-  },
-  "allowScripts": {
-    "@whiskeysockets/baileys@7.0.0-rc14": true,
-    "esbuild@0.28.2": true,
-    "protobufjs@7.6.6": true
   }
 }

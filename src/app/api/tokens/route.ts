@@ -1,25 +1,20 @@
-import { comContextoUsuario } from "@/lib/auth";
 import { NextResponse } from "next/server";
-import { criarTokenApi, listarTokensApi, revogarTokenApi } from "@/lib/api-tokens";
+import { lerCorpo } from "@/lib/corpo";
+import { criarTokenApi, listarTokensApi, nivelValido, revogarTokenApi } from "@/lib/api-tokens";
 
 export const dynamic = "force-dynamic";
 
-async function _GET() {
+export async function GET() {
   return NextResponse.json({ tokens: listarTokensApi() });
 }
 
-async function _POST(req: Request) {
-  const body = (await req.json().catch(() => ({}))) as {
-    nome?: string;
-    escopos?: string;
-  };
-  const nome = (body.nome || "").trim() || "OpenBot / IA";
-  const escopos = (body.escopos || "ofertas,cupons,disparar,grupos").trim();
-  const criado = criarTokenApi(nome, escopos);
+export async function POST(req: Request) {
+  const body = await lerCorpo<{ nome?: string; nivel?: string }>(req, "nome", "nivel");
+  const criado = criarTokenApi((body.nome || "").trim().slice(0, 60) || "Agente", nivelValido(body.nivel) ?? "ler");
   return NextResponse.json({ ok: true, token: criado }, { status: 201 });
 }
 
-async function _DELETE(req: Request) {
+export async function DELETE(req: Request) {
   const { searchParams } = new URL(req.url);
   const id = (searchParams.get("id") || "").trim();
   if (!id) {
@@ -27,16 +22,4 @@ async function _DELETE(req: Request) {
   }
   const ok = revogarTokenApi(id);
   return NextResponse.json({ ok });
-}
-
-export async function GET(...args: Parameters<typeof _GET>) {
-  return comContextoUsuario(() => _GET(...args));
-}
-
-export async function POST(...args: Parameters<typeof _POST>) {
-  return comContextoUsuario(() => _POST(...args));
-}
-
-export async function DELETE(...args: Parameters<typeof _DELETE>) {
-  return comContextoUsuario(() => _DELETE(...args));
 }

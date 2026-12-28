@@ -18,7 +18,7 @@ export async function GET(
     .all(slug) as unknown as GrupoCascata[];
 
   if (grupos.length === 0) {
-    return NextResponse.redirect(new URL("/vitrine", req.url));
+    return new Response(null, { status: 307, headers: { Location: "/vitrine" } });
   }
 
   // Primeiro grupo abaixo do limite; se todos estiverem lotados, cai no ultimo

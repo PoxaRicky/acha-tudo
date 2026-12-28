@@ -2,8 +2,9 @@ let urlAtual = "";
 let imagemAtual = "";
 
 async function lerPagina() {
-  const saved = await chrome.storage.local.get(["servidor"]);
+  const saved = await chrome.storage.local.get(["servidor", "token"]);
   if (saved.servidor) document.getElementById("servidor").value = saved.servidor;
+  if (saved.token) document.getElementById("token").value = saved.token;
 
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!tab?.id) return;
@@ -45,10 +46,35 @@ async function lerPagina() {
   }
 }
 
+/** Servidor fora desta maquina (VPS com dominio): pede permissao so para aquele endereco. */
+function pedirPermissaoServidor(servidor) {
+  let origem;
+  try {
+    origem = new URL(servidor).origin;
+  } catch {
+    return Promise.resolve(false);
+  }
+  if (/^http:\/\/(localhost|127\.0\.0\.1):3000$/.test(origem)) return Promise.resolve(true);
+  return chrome.permissions.request({ origins: [`${origem}/*`] });
+}
+
 async function enviar(disparar) {
   const status = document.getElementById("status");
-  const servidor = document.getElementById("servidor").value.replace(/\/+$/, "");
-  await chrome.storage.local.set({ servidor });
+  const servidor = document.getElementById("servidor").value.trim().replace(/\/+$/, "");
+  const token = document.getElementById("token").value.trim();
+  // Precisa ser o primeiro passo do clique (o Chrome so mostra o pedido de permissao durante o clique)
+  const permitido = await pedirPermissaoServidor(servidor);
+  await chrome.storage.local.set({ servidor, token });
+  if (!permitido) {
+    status.className = "status err";
+    status.textContent = "Sem permissao para acessar esse servidor.";
+    return;
+  }
+  if (!token) {
+    status.className = "status err";
+    status.textContent = "Cole o token de API do painel (WhatsApp > Números).";
+    return;
+  }
 
   const titulo = document.getElementById("titulo").value.trim();
   const preco = document.getElementById("preco").value.trim();
@@ -65,7 +91,7 @@ async function enviar(disparar) {
   try {
     const res = await fetch(`${servidor}/api/v1/ofertas`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
       body: JSON.stringify({ texto: partes.join("\n"), disparar, imagem_url: imagemAtual }),
     });
     const data = await res.json();

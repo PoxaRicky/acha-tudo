@@ -1,9 +1,9 @@
-import { comContextoUsuario } from "@/lib/auth";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { gerarId } from "@/lib/db";
 import { getDbV4, type MonitorPreco } from "@/lib/db-v4";
-import { detectarLoja } from "@/lib/afiliado";
+import { detectarLoja, extrairHashDedup } from "@/lib/afiliado";
+import { historicoDoProduto } from "@/lib/quebra";
 import { extrairMetadadosUrl } from "@/lib/scraper-og";
 
 export const dynamic = "force-dynamic";
@@ -15,17 +15,17 @@ const criarSchema = z.object({
   preco_atual: z.coerce.number().optional().default(0),
 });
 
-async function _GET() {
+export async function GET() {
   const db = getDbV4();
   const rows = db
     .prepare("SELECT * FROM monitores_preco ORDER BY CASE status WHEN 'alvo_atingido' THEN 0 ELSE 1 END, criado_em DESC")
     .all() as unknown as MonitorPreco[];
   return NextResponse.json({
-    monitores: rows.map((r) => ({ ...r })),
+    monitores: rows.map((r) => ({ ...r, precos: historicoDoProduto(extrairHashDedup(r.url)).map((h) => ({ em: h.criado_em, preco: h.preco })) })),
   });
 }
 
-async function _POST(req: Request) {
+export async function POST(req: Request) {
   const body = await req.json().catch(() => null);
   const parsed = criarSchema.safeParse(body);
   if (!parsed.success) {
@@ -54,23 +54,11 @@ async function _POST(req: Request) {
   return NextResponse.json({ monitor: { ...criado } }, { status: 201 });
 }
 
-async function _DELETE(req: Request) {
+export async function DELETE(req: Request) {
   const { searchParams } = new URL(req.url);
   const id = searchParams.get("id");
   if (!id) return NextResponse.json({ erro: "ID obrigatorio" }, { status: 400 });
   const db = getDbV4();
   db.prepare("DELETE FROM monitores_preco WHERE id = ?").run(id);
   return NextResponse.json({ ok: true });
-}
-
-export async function GET(...args: Parameters<typeof _GET>) {
-  return comContextoUsuario(() => _GET(...args));
-}
-
-export async function POST(...args: Parameters<typeof _POST>) {
-  return comContextoUsuario(() => _POST(...args));
-}
-
-export async function DELETE(...args: Parameters<typeof _DELETE>) {
-  return comContextoUsuario(() => _DELETE(...args));
 }

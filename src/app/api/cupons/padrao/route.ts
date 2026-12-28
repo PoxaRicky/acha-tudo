@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { lerCorpo } from "@/lib/corpo";
 import {
   lerPadraoCupom,
   resolverLinksLojasComAfiliado,
@@ -15,7 +16,7 @@ export async function GET() {
 }
 
 export async function PUT(req: Request) {
-  const body = (await req.json().catch(() => ({}))) as Partial<PadraoCupom>;
+  const body = await lerCorpo<Partial<PadraoCupom>>(req);
   const atual = lerPadraoCupom();
 
   const proximo: PadraoCupom = {

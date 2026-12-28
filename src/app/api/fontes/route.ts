@@ -1,25 +1,36 @@
-import { comContextoUsuario } from "@/lib/auth";
 import { NextResponse } from "next/server";
+import { comoEstaoAsFontes } from "@/lib/coleta";
+import { lerCorpo } from "@/lib/corpo";
 import { getDb, gerarId, normalizarUrlFonte, type Fonte } from "@/lib/db";
+import { lerBuscaMin, salvarBuscaMin } from "@/lib/db-v4";
 
-async function _GET() {
+export async function GET() {
   const db = getDb();
   const fontes = db
     .prepare("SELECT * FROM fontes ORDER BY criado_em DESC")
     .all() as unknown as Fonte[];
-  return NextResponse.json({ fontes });
+  return NextResponse.json({ fontes, paradas: comoEstaoAsFontes(), busca_min: lerBuscaMin() });
 }
 
-async function _POST(req: Request) {
+/** De quantos em quantos minutos cada fonte e lida. */
+export async function PATCH(req: Request) {
+  const { busca_min } = await lerCorpo<{ busca_min?: unknown }>(req);
+  const min = Number(busca_min);
+  if (!Number.isFinite(min) || min <= 0) return NextResponse.json({ erro: "Informe os minutos." }, { status: 400 });
+  salvarBuscaMin(min);
+  return NextResponse.json({ busca_min: lerBuscaMin() });
+}
+
+export async function POST(req: Request) {
   const db = getDb();
-  const body = (await req.json()) as {
+  const body = await lerCorpo<{
     nome?: string;
     tipo?: "rss" | "espelho" | "webhook";
     url?: string;
     loja_padrao?: string;
     marca_id?: string;
     intervalo_min?: number;
-  };
+  }>(req, "nome", "tipo", "url", "loja_padrao", "marca_id");
 
   if (!body.nome?.trim()) {
     return NextResponse.json({ erro: "Nome da fonte obrigatorio." }, { status: 400 });
@@ -60,12 +71,4 @@ async function _POST(req: Request) {
 
   const fonte = db.prepare("SELECT * FROM fontes WHERE id = ?").get(id);
   return NextResponse.json({ fonte }, { status: 201 });
-}
-
-export async function GET(...args: Parameters<typeof _GET>) {
-  return comContextoUsuario(() => _GET(...args));
-}
-
-export async function POST(...args: Parameters<typeof _POST>) {
-  return comContextoUsuario(() => _POST(...args));
 }

@@ -1,0 +1,59 @@
+[
+  {
+    "versao": "2.0",
+    "data": "2026-12-26",
+    "titulo": "O galpão inteiro de cara nova",
+    "itens": [
+      "Início com a semana num olhar só",
+      "Um funil para WhatsApp, Telegram e redes",
+      "Cada oferta conferida na loja",
+      "WhatsApp dentro do painel",
+      "Oferta também no canal do WhatsApp",
+      "Envio de oferta com foto e a sua tag",
+      "Sua IA, com teto de gasto por dia",
+      "Resumo e comandos no seu WhatsApp",
+      "Resposta automática para quem chama",
+      "Aviso no grupo quando a oferta acaba",
+      "Segurar tudo com um toque",
+      "Cupom e frete não viram mais o preço",
+      "Vitrine nova, com busca e filtro",
+      "Ranking da semana dentro do painel",
+      "Telegram com horário e texto próprios"
+    ],
+    "destaques": [
+      { "icone": "inicio", "texto": "A semana inteira num olhar só" },
+      { "icone": "quebra", "texto": "Oferta conferida na loja antes de sair" },
+      { "icone": "conversas", "texto": "Seu WhatsApp no painel, com grupos e canais" },
+      { "icone": "ia", "texto": "A IA que você já usa, trabalhando nas ofertas" }
+    ]
+  },
+  {
+    "versao": "1.4.2",
+    "data": "",
+    "titulo": "Vitrine do Mercado Livre e cashback",
+    "itens": [
+      "Link que abre a vitrine de um afiliado do Mercado Livre vira o produto certo.",
+      "Cashback não vira mais o preço."
+    ]
+  },
+  {
+    "versao": "1.4.1",
+    "data": "",
+    "titulo": "Foto do produto e WhatsApp sempre conectado",
+    "itens": [
+      "A oferta sai com a foto do produto, não com a arte do grupo.",
+      "O WhatsApp não pede QR Code de novo por erro passageiro.",
+      "Preço com frete lido do jeito certo."
+    ]
+  },
+  {
+    "versao": "1.4.0",
+    "data": "",
+    "titulo": "Outras redes e rastreamento",
+    "itens": [
+      "Posta no Instagram, X, Threads, Bluesky, Facebook e LinkedIn pelo Buffer.",
+      "De onde vem a sua comissão, canal por canal.",
+      "Link próprio opcional, que conta cada clique ao vivo."
+    ]
+  }
+]
