@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Bot, Check, Layers, Play, Plus, RefreshCw, Search } from "lucide-react";
+import { Bot, Check, Layers, Play, Plus, RefreshCw, Search, SlidersHorizontal, Trash2 } from "lucide-react";
 import { Foto } from "@/components/funil/cartao";
 import { ColarOferta } from "@/components/funil/colar";
 import { buscarNovas, LOJAS, nomeLoja, pedir, quando, reais } from "@/components/funil/comum";
@@ -50,6 +50,7 @@ export function TelaOfertas({ nichos, canais, colarInicial, ofertaInicial }: { n
   const [nicho, setNicho] = useState("");
   const [busca, setBusca] = useState("");
   const [ordem, setOrdem] = useState<OrdemOfertas>("novas");
+  const [soAfiliado, setSoAfiliado] = useState(false);
   const [quantas, setQuantas] = useState(60);
   const [aberta, setAberta] = useState(ofertaInicial);
   const [colando, setColando] = useState(Boolean(colarInicial));
@@ -66,7 +67,16 @@ export function TelaOfertas({ nichos, canais, colarInicial, ofertaInicial }: { n
 
   const carregar = useCallback(async () => {
     const vez = ++pedido.current;
-    const q = new URLSearchParams({ estado, dias: String(dias), loja, nicho, q: busca, quantas: String(quantas), ordem });
+    const q = new URLSearchParams({
+      estado,
+      dias: String(dias),
+      loja,
+      nicho,
+      q: busca,
+      quantas: String(quantas),
+      ordem,
+      ...(soAfiliado ? { afiliado: "1" } : {}),
+    });
     const r = await pedir(`/api/ofertas/tela?${q}`, "GET");
     // So vale a resposta do ultimo filtro escolhido
     if (vez !== pedido.current) return;
@@ -75,8 +85,8 @@ export function TelaOfertas({ nichos, canais, colarInicial, ofertaInicial }: { n
     if (r.versao && versao.current === esta) return;
     versao.current = esta;
     setDados(r as unknown as Dados);
-    if (estado === "todas" && dias === 1 && !loja && !nicho && !busca && ordem === "novas") guardado = r as unknown as Dados;
-  }, [estado, dias, loja, nicho, busca, quantas, ordem, avisar]);
+    if (estado === "todas" && dias === 1 && !loja && !nicho && !busca && ordem === "novas" && !soAfiliado) guardado = r as unknown as Dados;
+  }, [estado, dias, loja, nicho, busca, quantas, ordem, soAfiliado, avisar]);
 
   useEffect(() => {
     const espera = window.setTimeout(carregar, busca ? 250 : 0);
@@ -140,6 +150,13 @@ export function TelaOfertas({ nichos, canais, colarInicial, ofertaInicial }: { n
       if (!r.ok) return { ok: false, texto: String(r.erro || "Não deu certo.") };
     });
 
+  const excluirOferta = (o: OfertaNaTela) =>
+    fazer(o.id, async () => {
+      const r = await fetch(`/api/ofertas/${o.id}`, { method: "DELETE" });
+      if (!r.ok) return { ok: false, texto: "Não consegui excluir a oferta." };
+      return { ok: true, texto: "Oferta recusada e excluída." };
+    });
+
   const total = dados?.total;
   const filtrando = Boolean(loja || nicho || busca);
   return (
@@ -193,6 +210,9 @@ export function TelaOfertas({ nichos, canais, colarInicial, ofertaInicial }: { n
             >
               <Play className="h-3.5 w-3.5" /> {rodandoPiloto ? "Disparando..." : "Rodar ciclo agora"}
             </button>
+            <Link href="/fila?config=1" className="fn-bot" style={{ padding: "5px 12px", fontSize: 12 }}>
+              <SlidersHorizontal className="h-3.5 w-3.5" /> Configurar robô
+            </Link>
             <Link href="/fila" className="fn-bot" style={{ padding: "5px 12px", fontSize: 12 }}>
               <Layers className="h-3.5 w-3.5" /> Esteira &amp; Fila
             </Link>
@@ -232,6 +252,14 @@ export function TelaOfertas({ nichos, canais, colarInicial, ofertaInicial }: { n
             <option value="nota">Melhor nota</option>
             <option value="ganho">Paga mais</option>
           </select>
+          <button
+            type="button"
+            onClick={() => setSoAfiliado((v) => !v)}
+            className={`fn-bot ${soAfiliado ? "is-forte" : ""}`}
+            title="Mostrar apenas ofertas com seu link de afiliado"
+          >
+            {soAfiliado ? "✓ Só afiliados" : "Só afiliados"}
+          </button>
           <button type="button" onClick={() => setDias(dias === 1 ? 7 : 1)} className="fn-bot" title={dias === 1 ? "Ver 7 dias" : "Ver só hoje"}>
             {dias === 1 ? "Hoje" : "7 dias"}
           </button>
@@ -304,7 +332,64 @@ export function TelaOfertas({ nichos, canais, colarInicial, ofertaInicial }: { n
                     {nomeLoja(o.loja)}, {quando(o.criado_em)}
                     {o.ganho > 0 && <b> você ganha {reais(o.ganho)}</b>}
                   </span>
+                  <span style={{ display: "flex", flexWrap: "wrap", gap: 4, marginTop: 4 }}>
+                    {o.tem_afiliado && (
+                      <span
+                        style={{
+                          fontSize: 10,
+                          fontWeight: 700,
+                          padding: "2px 6px",
+                          borderRadius: 6,
+                          background: "var(--ok-suave)",
+                          color: "var(--ok)",
+                        }}
+                      >
+                        ✓ Afiliado
+                      </span>
+                    )}
+                    {(o.origem_label || o.eh_whatsapp) && (
+                      <span
+                        style={{
+                          fontSize: 10,
+                          fontWeight: 700,
+                          padding: "2px 6px",
+                          borderRadius: 6,
+                          background: o.eh_whatsapp ? "var(--ok-suave)" : "var(--rebaixo)",
+                          color: o.eh_whatsapp ? "var(--ok)" : "var(--tinta-2)",
+                          maxWidth: "100%",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {o.eh_whatsapp ? `📱 ${o.origem_label || "Grupo WhatsApp"}` : o.origem_label}
+                      </span>
+                    )}
+                  </span>
                 </button>
+                <div style={{ display: "flex", justifyContent: "flex-end", padding: "0 12px 6px" }}>
+                  <button
+                    type="button"
+                    disabled={Boolean(ocupado)}
+                    onClick={() => excluirOferta(o)}
+                    title="Recusar / Excluir oferta"
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 4,
+                      fontSize: 11,
+                      fontWeight: 600,
+                      padding: "3px 8px",
+                      borderRadius: 6,
+                      border: "1px solid var(--linha)",
+                      background: "transparent",
+                      color: "var(--tinta-3)",
+                      cursor: "pointer",
+                    }}
+                  >
+                    <Trash2 className="h-3 w-3" /> Recusar
+                  </button>
+                </div>
                 {o.sala === "espera" ? (
                   <div className="ot-ok">
                     <p>{o.motivo || "Preço não conferido"}</p>

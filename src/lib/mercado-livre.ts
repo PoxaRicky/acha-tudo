@@ -69,7 +69,8 @@ async function pagina(): Promise<Page> {
   if (!estado.pegaMercadoLivre) {
     const contexto = await chromium.launchPersistentContext(perfil, {
       executablePath: localizarNavegador(process.env.PEGA_ML_BROWSER),
-      headless: process.env.PEGA_ML_HEADLESS === "1",
+      headless: process.env.PEGA_ML_HEADLESS !== "0",
+      args: ["--headless=new", "--disable-gpu", "--no-first-run", "--disable-extensions"],
       chromiumSandbox: true,
       timeout: 15_000,
     });
@@ -221,6 +222,9 @@ export async function lerProdutoMercadoLivre(url: string): Promise<PaginaMercado
       return null;
     } finally {
       await aba?.unroute("**/*", filtrar).catch(() => {});
+      await estado.pegaMercadoLivre?.close().catch(() => {});
+      delete estado.pegaMercadoLivrePagina;
+      delete estado.pegaMercadoLivre;
     }
   });
 }

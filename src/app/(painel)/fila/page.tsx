@@ -61,6 +61,7 @@ interface OfertaEsteira {
   imagem_url: string;
   url_original?: string;
   url_afiliado?: string;
+  fonte_id?: string;
   origem_label?: string;
   status: "nova" | "aprovada" | "enviada" | "descartada";
   cliques: number;
@@ -270,6 +271,12 @@ export default function FilaPage() {
   }, []);
 
   useEffect(() => {
+    if (typeof window !== "undefined") {
+      const sp = new URLSearchParams(window.location.search);
+      if (sp.get("config") === "1") {
+        setGavetaAberta(true);
+      }
+    }
     carregar();
     const id = window.setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return;
@@ -614,11 +621,17 @@ export default function FilaPage() {
     return "agregador";
   }
 
+  function ehOrigemWhatsapp(o: OfertaEsteira): boolean {
+    return /^WhatsApp\b/i.test(o.origem_label || "") || o.fonte_id === "api_v1";
+  }
+
   function ordenarPrioridadeEsteira(lista: OfertaEsteira[], col: ColunaId): OfertaEsteira[] {
     return [...lista].sort((a, b) => {
       const afDiff =
         Number(statusAfiliadoOferta(b) === "ok") - Number(statusAfiliadoOferta(a) === "ok");
       if (afDiff !== 0) return afDiff;
+      const waDiff = Number(ehOrigemWhatsapp(b)) - Number(ehOrigemWhatsapp(a));
+      if (waDiff !== 0) return waDiff;
       const refA =
         col === "aprovada"
           ? a.aprovada_em || a.captada_em || a.criado_em
@@ -876,7 +889,7 @@ export default function FilaPage() {
     {
       id: "nova",
       etapa: "ETAPA 1",
-      titulo: "Captadas",
+      titulo: "Chegaram (Captadas)",
       corBadge: "bg-rebaixo text-tinta",
       vazio: "Arraste aqui ou ative um grupo em Fontes & Espelho.",
       itens: ordenarPrioridadeEsteira(
@@ -912,7 +925,7 @@ export default function FilaPage() {
     {
       id: "enviada",
       etapa: "ETAPA 3",
-      titulo: "Disparadas & Vitrine",
+      titulo: "Aprovadas & Enviadas",
       corBadge: "bg-ok-suave text-ok",
       vazio: "Arraste da Fila para ca para disparar e publicar na Vitrine.",
       itens: ordenarPrioridadeEsteira(
@@ -969,11 +982,35 @@ export default function FilaPage() {
             </button>
             <button
               type="button"
-              onClick={() => setGavetaAberta(true)}
+              onClick={() => {
+                if (!config) {
+                  setConfig({
+                    modo_teste: false,
+                    limite_diario: 40,
+                    intervalo_segundos: 45,
+                    janela_dedup_horas: 24,
+                    expirar_ofertas_horas: 24,
+                    horario_inicio: "08:00",
+                    horario_fim: "23:00",
+                  });
+                }
+                if (!autoCfg) {
+                  setAutoCfg({
+                    ativo: true,
+                    intervalo_minutos: 5,
+                    disparar_aprovadas: true,
+                    coletar_rss: true,
+                    checar_monitores: true,
+                    auto_aprovar_desconto_min: 0,
+                    auto_aprovar_so_afiliado: true,
+                  });
+                }
+                setGavetaAberta(true);
+              }}
               className="inline-flex h-10 items-center gap-2 rounded-[10px] bg-acao px-4 text-sm font-semibold text-acao-texto transition hover:bg-acao-forte"
             >
               <SlidersHorizontal className="h-4 w-4" />
-              <span>Configurar travas</span>
+              <span>Configurar robô</span>
             </button>
           </>
         }
@@ -1673,6 +1710,21 @@ export default function FilaPage() {
                               {o.aprovada_em && <span>· Aprovada {fmtHora(o.aprovada_em)}</span>}
                             </p>
                           )}
+                          {(o.origem_label || ehOrigemWhatsapp(o)) && (
+                            <div className="mt-1 flex flex-wrap items-center gap-1">
+                              <span
+                                className={`inline-flex items-center rounded px-1.5 py-0.5 text-[9.5px] font-bold ${
+                                  ehOrigemWhatsapp(o)
+                                    ? "bg-ok-suave text-ok"
+                                    : "bg-rebaixo text-tinta-2"
+                                }`}
+                              >
+                                {ehOrigemWhatsapp(o)
+                                  ? `📱 ${o.origem_label || "Grupo WhatsApp"}`
+                                  : `Fonte: ${o.origem_label}`}
+                              </span>
+                            </div>
+                          )}
                         </div>
                       </div>
 
@@ -1781,21 +1833,61 @@ export default function FilaPage() {
                                 <ExternalLink className="h-3.5 w-3.5" />
                               </a>
                             )}
+                            <button
+                              type="button"
+                              disabled={acaoId === o.id}
+                              onClick={async () => {
+                                setAcaoId(o.id);
+                                setOfertas((prev) => prev.filter((x) => x.id !== o.id));
+                                try {
+                                  await fetch(`/api/ofertas/${o.id}`, { method: "DELETE" });
+                                  setAviso("Oferta recusada e excluída da fila.");
+                                } finally {
+                                  setAcaoId(null);
+                                  carregar().catch(() => {});
+                                }
+                              }}
+                              title="Recusar / Excluir oferta da fila"
+                              aria-label="Recusar e excluir oferta"
+                              className="grid h-8 w-8 shrink-0 place-items-center rounded-[8px] border border-linha-forte bg-fundo text-tinta-3 transition hover:border-perigo hover:text-perigo disabled:opacity-50"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
                           </div>
                         )}
                         {col.id === "enviada" && (
                           <div className="flex w-full items-center justify-between text-[11px] text-tinta-3">
                             <span className="num font-semibold text-tinta-2">{o.cliques} cliques</span>
-                            <div className="flex items-center gap-2.5">
+                            <div className="flex items-center gap-2">
                               <button
-                              type="button"
-                              onClick={() => abrirEdicaoOferta(o)}
-                              title="Editar oferta (título, foto, link, cupom)"
-                              aria-label="Editar oferta"
-                              className="grid h-8 w-8 shrink-0 place-items-center rounded-[8px] border border-linha-forte bg-fundo text-tinta-3 transition hover:border-fogo hover:text-fogo"
-                            >
-                              <Pencil className="h-3.5 w-3.5" />
-                            </button>
+                                type="button"
+                                onClick={() => abrirEdicaoOferta(o)}
+                                title="Editar oferta (título, foto, link, cupom)"
+                                aria-label="Editar oferta"
+                                className="grid h-8 w-8 shrink-0 place-items-center rounded-[8px] border border-linha-forte bg-fundo text-tinta-3 transition hover:border-fogo hover:text-fogo"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={acaoId === o.id}
+                                onClick={async () => {
+                                  setAcaoId(o.id);
+                                  setOfertas((prev) => prev.filter((x) => x.id !== o.id));
+                                  try {
+                                    await fetch(`/api/ofertas/${o.id}`, { method: "DELETE" });
+                                    setAviso("Oferta excluída.");
+                                  } finally {
+                                    setAcaoId(null);
+                                    carregar().catch(() => {});
+                                  }
+                                }}
+                                title="Excluir oferta"
+                                aria-label="Excluir oferta"
+                                className="grid h-8 w-8 shrink-0 place-items-center rounded-[8px] border border-linha-forte bg-fundo text-tinta-3 transition hover:border-perigo hover:text-perigo disabled:opacity-50"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
                             {o.url_afiliado && (
                                 <a
                                   href={o.url_afiliado}

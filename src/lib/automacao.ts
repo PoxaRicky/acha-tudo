@@ -231,7 +231,7 @@ export async function executarCicloAutomacao(forcar = false, pularColetaRss = fa
     const descMin = Math.max(cfg.auto_aprovar_desconto_min, cfg.desconto_min_qualidade);
     const novasBrutas = db
       .prepare(
-        "SELECT id, titulo, loja, url_afiliado, desconto_pct, imagem_url, criado_em, captada_em FROM ofertas WHERE status = 'nova' AND COALESCE(desconto_pct, 0) >= ? ORDER BY COALESCE(NULLIF(captada_em, ''), criado_em) DESC LIMIT 200"
+        "SELECT id, titulo, loja, url_afiliado, desconto_pct, imagem_url, criado_em, captada_em, fonte_id, origem_label FROM ofertas WHERE status = 'nova' AND COALESCE(desconto_pct, 0) >= ? ORDER BY COALESCE(NULLIF(captada_em, ''), criado_em) DESC LIMIT 200"
       )
       .all(descMin) as unknown as Array<{
         id: string;
@@ -242,12 +242,18 @@ export async function executarCicloAutomacao(forcar = false, pularColetaRss = fa
         imagem_url: string;
         criado_em: string;
         captada_em?: string;
+        fonte_id?: string;
+        origem_label?: string;
       }>;
-    // Prioridade maxima: 1o ofertas afiliadas, 2o mais novas primeiro
+    const ehGrupoWa = (o: { fonte_id?: string; origem_label?: string }) =>
+      /^WhatsApp\b/i.test(o.origem_label || "") || o.fonte_id === "api_v1";
+    // Prioridade maxima: 1o ofertas afiliadas, 2o grupos do WhatsApp, 3o mais novas primeiro
     const novas = [...novasBrutas].sort((a, b) => {
       const afA = Number(temAfiliadoOferta(a));
       const afB = Number(temAfiliadoOferta(b));
       if (afB !== afA) return afB - afA;
+      const waDiff = Number(ehGrupoWa(b)) - Number(ehGrupoWa(a));
+      if (waDiff !== 0) return waDiff;
       const tA = Date.parse(a.captada_em || a.criado_em || "") || 0;
       const tB = Date.parse(b.captada_em || b.criado_em || "") || 0;
       return tB - tA;
@@ -279,7 +285,7 @@ export async function executarCicloAutomacao(forcar = false, pularColetaRss = fa
     const shopeeApiDisp = Boolean(credenciaisShopee());
     const aprovadasBrutas = db
       .prepare(
-        "SELECT id, loja, url_afiliado, criado_em, captada_em, aprovada_em FROM ofertas WHERE status = 'aprovada' ORDER BY COALESCE(NULLIF(aprovada_em, ''), NULLIF(captada_em, ''), criado_em) DESC LIMIT 30"
+        "SELECT id, loja, url_afiliado, criado_em, captada_em, aprovada_em, fonte_id, origem_label FROM ofertas WHERE status = 'aprovada' ORDER BY COALESCE(NULLIF(aprovada_em, ''), NULLIF(captada_em, ''), criado_em) DESC LIMIT 30"
       )
       .all() as unknown as Array<{
         id: string;
@@ -288,6 +294,8 @@ export async function executarCicloAutomacao(forcar = false, pularColetaRss = fa
         criado_em: string;
         captada_em?: string;
         aprovada_em?: string;
+        fonte_id?: string;
+        origem_label?: string;
       }>;
     const aprovadas = [...aprovadasBrutas]
       .sort((a, b) => {
@@ -303,6 +311,9 @@ export async function executarCicloAutomacao(forcar = false, pularColetaRss = fa
         };
         const diffAf = af(b) - af(a);
         if (diffAf !== 0) return diffAf;
+        const waA = Number(/^WhatsApp\b/i.test(a.origem_label || "") || a.fonte_id === "api_v1");
+        const waB = Number(/^WhatsApp\b/i.test(b.origem_label || "") || b.fonte_id === "api_v1");
+        if (waB !== waA) return waB - waA;
         const tA = Date.parse(a.aprovada_em || a.captada_em || a.criado_em || "") || 0;
         const tB = Date.parse(b.aprovada_em || b.captada_em || b.criado_em || "") || 0;
         return tB - tA;

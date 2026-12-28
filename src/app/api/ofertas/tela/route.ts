@@ -21,6 +21,7 @@ export async function GET(req: Request) {
       busca: texto("q"),
       quantas: Number(q.get("quantas")) || undefined,
       ordem: ORDENS.find((o) => o === q.get("ordem")),
+      soAfiliado: q.get("afiliado") === "1",
     })
   );
 }

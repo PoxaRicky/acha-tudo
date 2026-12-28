@@ -11,29 +11,29 @@ export async function GET(req: Request) {
   const loja = searchParams.get("loja");
   const busca = searchParams.get("q");
 
-  let sql = "SELECT * FROM ofertas WHERE 1=1";
+  let sql = `SELECT o.*, COALESCE(NULLIF(o.origem_label, ''), f.nome, '') AS origem_label FROM ofertas o LEFT JOIN fontes f ON f.id = o.fonte_id WHERE 1=1`;
   const params: (string | number)[] = [];
 
   if (status === "expiradas") {
-    sql += " AND status = 'descartada'";
+    sql += " AND o.status = 'descartada'";
   } else if (status && status !== "todas") {
-    sql += " AND status = ?";
+    sql += " AND o.status = ?";
     params.push(status);
   } else {
-    sql += " AND status != 'descartada'";
+    sql += " AND o.status != 'descartada'";
   }
-  sql += " AND exemplo = 0";
+  sql += " AND o.exemplo = 0";
   if (loja && loja !== "todas") {
-    sql += " AND loja = ?";
+    sql += " AND o.loja = ?";
     params.push(loja);
   }
   if (busca && busca.trim()) {
-    sql += " AND (LOWER(titulo) LIKE ? OR LOWER(cupom) LIKE ?)";
+    sql += " AND (LOWER(o.titulo) LIKE ? OR LOWER(o.cupom) LIKE ?)";
     const term = `%${busca.trim().toLowerCase()}%`;
     params.push(term, term);
   }
 
-  sql += " ORDER BY criado_em DESC LIMIT 1000";
+  sql += " ORDER BY o.criado_em DESC LIMIT 1000";
   const ofertas = db.prepare(sql).all(...params) as unknown as Oferta[];
 
   // Contagem real por status (mesma regra do menu lateral), sem exemplos

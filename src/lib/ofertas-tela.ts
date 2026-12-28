@@ -1,4 +1,7 @@
 import { canalDoDestino, resumirCanais, type Canal, type SituacaoNoCanal } from "./canais";
+import { linkComTagDoUsuario } from "./afiliado";
+import { credenciaisShopee } from "./shopee-api";
+import type { Marca } from "./db";
 import { abrirNotas, anotarEscolha, type OfertaComNota } from "./curadoria";
 import { inicioDoDiaISO } from "./disparador";
 import { condicaoNaFila, destinosDaOferta, destinosDoFunil, type DestinoFunil } from "./funil";
@@ -22,6 +25,9 @@ export interface OfertaNaTela {
   cupom: string;
   imagem_url: string;
   criado_em: string;
+  origem_label: string;
+  eh_whatsapp: boolean;
+  tem_afiliado: boolean;
   /** O que a Sala de quebra achou: "espera" so anda com o ok da pessoa. */
   sala: "espera" | "lixo" | "conferindo" | "";
   motivo: string;
@@ -39,7 +45,7 @@ const PARA_ORDENAR = 1_500;
 
 const LIMITE = 60;
 
-export function lerOfertas(f: { estado: FiltroEstado; dias: number; loja?: string; nicho?: string; busca?: string; quantas?: number; ordem?: OrdemOfertas }) {
+export function lerOfertas(f: { estado: FiltroEstado; dias: number; loja?: string; nicho?: string; busca?: string; quantas?: number; ordem?: OrdemOfertas; soAfiliado?: boolean }) {
   const db = getDbGrupos();
   triarTodos();
   const destinos = destinosDoFunil();
@@ -70,22 +76,49 @@ export function lerOfertas(f: { estado: FiltroEstado; dias: number; loja?: strin
     (Object.keys(estados) as FiltroEstado[]).map((e) => [e, (db.prepare(`SELECT COUNT(*) AS n ${de(e)}`).get(...v, ...estados[e].v) as { n: number }).n])
   ) as Record<FiltroEstado, number>;
   const quantas = Math.min(300, f.quantas || LIMITE);
+  const marcaRef = db.prepare("SELECT * FROM marcas ORDER BY criado_em ASC LIMIT 1").get() as unknown as Marca | undefined;
+  const shopeeApiAtiva = Boolean(credenciaisShopee());
   const linhas = db
     .prepare(
-      `SELECT o.id, o.titulo, o.loja, o.preco, o.preco_antigo, o.desconto_pct, o.cupom, o.imagem_url, o.criado_em, q.veredito, q.passa, q.decisao, q.motivos
-       ${de(f.estado)} ORDER BY o.criado_em DESC LIMIT ?`
+      `SELECT o.id, o.titulo, o.loja, o.preco, o.preco_antigo, o.desconto_pct, o.cupom, o.imagem_url, o.criado_em, o.url_afiliado, o.url_original, o.fonte_id,
+              COALESCE(NULLIF(o.origem_label, ''), ft.nome, '') AS origem_label,
+              q.veredito, q.passa, q.decisao, q.motivos
+       FROM ofertas o
+       LEFT JOIN quebra q ON q.oferta_id = o.id
+       LEFT JOIN fontes ft ON ft.id = o.fonte_id
+       WHERE ${partes.join(" AND ")} AND ${estados[f.estado].sql}
+       ORDER BY o.criado_em DESC LIMIT ?`
     )
-    .all(...v, ...estados[f.estado].v, f.ordem && f.ordem !== "novas" ? PARA_ORDENAR : quantas) as Array<Record<string, unknown>>;
+    .all(...v, ...estados[f.estado].v, PARA_ORDENAR) as Array<Record<string, unknown>>;
   const notaDe = abrirNotas();
-  const comNota = linhas.map((l) => ({ l, n: notaDe(l as unknown as OfertaComNota) }));
-  if (f.ordem === "nota") comNota.sort((a, b) => b.n.nota - a.n.nota);
-  if (f.ordem === "ganho") comNota.sort((a, b) => b.n.ganho - a.n.ganho || b.n.nota - a.n.nota);
+  const enriquecidas = linhas.map((l) => {
+    const origem = String(l.origem_label || "");
+    const ehWhatsapp = /^WhatsApp\b/i.test(origem) || String(l.fonte_id || "") === "api_v1";
+    const temAfiliado = linkComTagDoUsuario(String(l.url_afiliado || ""), marcaRef, {
+      shopeeApiAtiva,
+      urlOriginal: String(l.url_original || ""),
+    });
+    return { l, n: notaDe(l as unknown as OfertaComNota), origem, ehWhatsapp, temAfiliado };
+  });
+  const filtradas = f.soAfiliado ? enriquecidas.filter((x) => x.temAfiliado) : enriquecidas;
+  if (f.ordem === "nota") filtradas.sort((a, b) => b.n.nota - a.n.nota);
+  else if (f.ordem === "ganho") filtradas.sort((a, b) => b.n.ganho - a.n.ganho || b.n.nota - a.n.nota);
+  else {
+    // Prioridade padrao: 1o afiliados, 2o grupos do WhatsApp, 3o mais recentes
+    filtradas.sort((a, b) => {
+      const afDiff = Number(b.temAfiliado) - Number(a.temAfiliado);
+      if (afDiff !== 0) return afDiff;
+      const waDiff = Number(b.ehWhatsapp) - Number(a.ehWhatsapp);
+      if (waDiff !== 0) return waDiff;
+      return (Date.parse(String(b.l.criado_em || "")) || 0) - (Date.parse(String(a.l.criado_em || "")) || 0);
+    });
+  }
 
   const seguro = oQueEstaSeguro();
   return {
     total,
     seguro: { tudo: seguro.tudo, canais: [...seguro.canais] },
-    itens: comNota.slice(0, quantas).map(({ l, n }): OfertaNaTela => {
+    itens: filtradas.slice(0, quantas).map(({ l, n, origem, ehWhatsapp, temAfiliado }): OfertaNaTela => {
       const passa = l.passa == null ? null : Number(l.passa);
       const sala = l.veredito == null || passa === 1 ? "" : passa === null ? "conferindo" : l.veredito === "lixo" || l.decisao === "fora" ? "lixo" : "espera";
       return {
@@ -98,6 +131,9 @@ export function lerOfertas(f: { estado: FiltroEstado; dias: number; loja?: strin
         cupom: String(l.cupom || ""),
         imagem_url: String(l.imagem_url || ""),
         criado_em: String(l.criado_em || ""),
+        origem_label: origem,
+        eh_whatsapp: ehWhatsapp,
+        tem_afiliado: temAfiliado,
         sala,
         motivo: sala === "espera" || sala === "lixo" ? lerLista<Motivo>(String(l.motivos || "[]"))[0]?.texto || "" : "",
         nota: n.nota,
