@@ -357,11 +357,18 @@ export default function MarcasPage() {
                       </span>
                     </button>
                     {tem && (
-                      <button
-                        type="button"
+                      <span
+                        role="button"
+                        tabIndex={0}
                         onClick={(ev) => {
                           ev.stopPropagation();
                           alternarPausaLoja(l.id, !estaPausada);
+                        }}
+                        onKeyDown={(ev) => {
+                          if (ev.key === "Enter" || ev.key === " ") {
+                            ev.preventDefault();
+                            alternarPausaLoja(l.id, !estaPausada);
+                          }
                         }}
                         title={
                           estaPausada
@@ -370,20 +377,25 @@ export default function MarcasPage() {
                         }
                         style={{
                           position: "absolute",
-                          top: 8,
-                          right: 8,
+                          top: 10,
+                          right: 10,
+                          zIndex: 2,
+                          display: "inline-flex",
+                          alignItems: "center",
                           fontSize: 10,
                           fontWeight: 700,
-                          padding: "3px 8px",
+                          lineHeight: 1,
+                          padding: "4px 9px",
                           borderRadius: 999,
                           border: "1px solid rgba(0,0,0,0.12)",
                           background: estaPausada ? "#fef3c7" : "#dcfce7",
                           color: estaPausada ? "#92400e" : "#166534",
                           cursor: "pointer",
+                          boxShadow: "0 1px 2px rgba(0,0,0,0.06)",
                         }}
                       >
-                        {estaPausada ? "Reativar" : "Ativo · Pausar"}
-                      </button>
+                        {estaPausada ? "Pausada · Reativar" : "Ativa · Pausar"}
+                      </span>
                     )}
                   </li>
                 );

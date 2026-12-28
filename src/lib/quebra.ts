@@ -51,7 +51,7 @@ const hostDe = (url: string) => {
 
 export function lerRigor(): Rigor {
   const v = (getDbQuebra().prepare("SELECT valor FROM configuracoes WHERE chave = 'quebra_rigor'").get() as { valor: string } | undefined)?.valor;
-  return v === "normal" || v === "tudo" ? v : "boas";
+  return v === "boas" || v === "tudo" ? v : "normal";
 }
 
 /** Muda a regua e refaz na hora o que passa. O que voce decidiu na mao fica como esta. */

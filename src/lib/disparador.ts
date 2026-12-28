@@ -365,9 +365,13 @@ export async function dispararOfertaEmGrupos(
   };
 }
 
-/** Sem destino escolhido (API): vai para os canais do Telegram e para as conexoes por API. Grupo do WhatsApp so quando pedido. */
+/** Sem destino escolhido (API / Robo de Disparo / Esteira): envia para todos os grupos e canais ativos. */
 export async function dispararOferta(ofertaId: string, ignorarTravas = false): Promise<ResultadoDisparo | null> {
-  const destinos = (getDb().prepare("SELECT jid FROM grupos_auto WHERE ativo = 1 AND (jid LIKE ? OR jid LIKE ?)").all(`${PREFIXO_TELEGRAM}%`, `${PREFIXO_CONEXAO}%`) as Array<{ jid: string }>).map((d) => d.jid);
-  if (!destinos.length) return { ok: false, status: "erro", detalhe: "Nenhum destino: mande os grupos em destinos ou ligue um canal do Telegram.", enviados: 0, total: 0, mensagem: "", imagem_url: "", resultados: [] };
+  const db = getDb();
+  let destinos = (db.prepare("SELECT jid FROM grupos_auto WHERE ativo = 1").all() as Array<{ jid: string }>).map((d) => d.jid);
+  if (!destinos.length) {
+    destinos = (db.prepare("SELECT destino FROM conexoes WHERE ativa = 1 AND destino != ''").all() as Array<{ destino: string }>).map((d) => d.destino);
+  }
+  if (!destinos.length) return { ok: false, status: "erro", detalhe: "Nenhum destino ativo: ative um grupo do WhatsApp em Grupos e canais ou ligue um canal do Telegram.", enviados: 0, total: 0, mensagem: "", imagem_url: "", resultados: [] };
   return dispararOfertaEmGrupos(ofertaId, destinos, { ignorarTravas });
 }

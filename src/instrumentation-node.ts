@@ -10,6 +10,8 @@ import { rodadaDosPedidos } from "./lib/pedidos";
 import { copiaDoDia } from "./lib/copia";
 import { ligarRelogio } from "./lib/relogios";
 import { religarLinksSemLoja } from "./lib/religar-links";
+import { getConfigAutomacao } from "./lib/db-v4";
+import { executarCicloAutomacao } from "./lib/automacao";
 
 // Prepara grupos/nichos e liga as fontes por nicho na primeira vez
 try {
@@ -37,6 +39,19 @@ ligarRelogio("envios", 20 * S, MIN, async () => {
   });
   await Promise.race([volta, new Promise((ok) => setTimeout(ok, 15 * S))]);
   volta.catch((e) => console.error("[envios]", e instanceof Error ? e.message : e));
+});
+
+// Robo de Disparo (Piloto Automatico da Esteira & Fila): aprova e envia ofertas automaticamente quando ligado
+ligarRelogio("piloto", 35 * S, MIN, async () => {
+  const cfg = getConfigAutomacao();
+  if (!cfg.ativo) return;
+  const intervaloMs = Math.max(1, cfg.intervalo_minutos || 10) * MIN;
+  const ultimo = cfg.ultimo_ciclo ? Date.parse(cfg.ultimo_ciclo) : 0;
+  if (ultimo && Date.now() - ultimo < intervaloMs) return;
+  const res = await executarCicloAutomacao(false, true);
+  if (res.executado && (res.envios_feitos || res.ofertas_coletadas)) {
+    console.log(`[piloto] ${res.detalhe}`);
+  }
 });
 
 // Sala de quebra: abre os links, confere na loja e da o veredito

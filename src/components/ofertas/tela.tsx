@@ -173,7 +173,17 @@ export function TelaOfertas({ nichos, canais, colarInicial, ofertaInicial }: { n
               {pilotoAtivo ? "Pausar robô" : "Ligar robô"}
             </button>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+            <button
+              type="button"
+              disabled={ocupado === "buscar"}
+              onClick={() => fazer("buscar", buscarNovas)}
+              className="fn-bot"
+              style={{ padding: "5px 12px", fontSize: 12 }}
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${ocupado === "buscar" ? "animate-spin" : ""}`} />{" "}
+              {ocupado === "buscar" ? "Sincronizando..." : "Sincronizar ofertas"}
+            </button>
             <button
               type="button"
               disabled={rodandoPiloto}

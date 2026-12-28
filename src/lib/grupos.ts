@@ -130,11 +130,10 @@ export function getDbGrupos() {
     db.exec("DELETE FROM grupo_esteira WHERE status = 'fila' AND manual = 0");
     db.prepare("INSERT OR IGNORE INTO configuracoes (chave, valor) VALUES ('esteira_regra_link_v2', 'true')").run();
   }
-  // Preco que a loja nao deixou conferir passou a esperar o seu ok. Quem ja tinha escolhido outra regra fica com a dela
+  // Por padrao, rigor 'normal' deixa passar ofertas que a loja bloqueou conferencia (sem travar no manual)
   if (!db.prepare("SELECT 1 FROM configuracoes WHERE chave = 'quebra_rigor'").get()) {
-    db.exec(`UPDATE quebra SET passa = 0 WHERE veredito = 'sem_conferir' AND decisao = '' AND passa = 1;
-      DELETE FROM grupo_esteira WHERE status = 'fila' AND manual = 0 AND oferta_id IN (SELECT oferta_id FROM quebra WHERE passa = 0);
-      INSERT INTO configuracoes (chave, valor) VALUES ('quebra_rigor', 'boas');`);
+    db.exec(`UPDATE quebra SET passa = 1 WHERE veredito = 'sem_conferir' AND decisao = '';
+      INSERT INTO configuracoes (chave, valor) VALUES ('quebra_rigor', 'normal');`);
   }
   // Modos antigos ("com seguranca" / "total") viram automatico, com os mesmos ajustes
   db.exec("UPDATE grupos_auto SET modo = 'auto' WHERE modo IN ('seguro', 'total')");
