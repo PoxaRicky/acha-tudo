@@ -4,13 +4,13 @@ import { getDb, getConfigOperacao } from "@/lib/db";
 
 async function _GET() {
   const db = getDb();
-  const limite10Min = new Date(Date.now() - 10 * 60_000).toISOString();
+  const limite60Min = new Date(Date.now() - 60 * 60_000).toISOString();
   try {
     db.prepare(
       "UPDATE ofertas SET status = 'descartada' WHERE status = 'aprovada' AND COALESCE(NULLIF(aprovada_em, ''), criado_em) <= ?"
-    ).run(limite10Min);
+    ).run(limite60Min);
   } catch {
-    db.prepare("UPDATE ofertas SET status = 'descartada' WHERE status = 'aprovada' AND criado_em <= ?").run(limite10Min);
+    db.prepare("UPDATE ofertas SET status = 'descartada' WHERE status = 'aprovada' AND criado_em <= ?").run(limite60Min);
   }
   const envios = db
     .prepare(`

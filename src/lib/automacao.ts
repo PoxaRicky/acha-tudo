@@ -2,7 +2,7 @@ import { gerarId, getConfigOperacao, type Fonte, type Marca } from "./db";
 import { getDbV4, getConfigAutomacao, registrarLogAutomacao, salvarConfigAutomacao, type MonitorPreco } from "./db-v4";
 import { registrarPrecoHistorico } from "./db-v3";
 import { coletarFonteRss } from "./coletor";
-import { dispararOferta, enviarAlertaSistema } from "./disparador";
+import { dispararOferta, dispararOfertaEmGrupos, enviarAlertaSistema } from "./disparador";
 import { passaFiltroQualidade } from "./parser";
 import { extrairMetadadosUrl } from "./scraper-og";
 import { converterLinkAfiliado, detectarLoja, extrairHashDedup } from "./afiliado";
@@ -145,14 +145,14 @@ export async function executarCicloAutomacao(forcar = false, pularColetaRss = fa
 
   salvarConfigAutomacao({ ultimo_ciclo: new Date().toISOString() });
 
-  // Limpa ofertas aprovadas que passaram de 10 minutos na fila sem disparo
-  const limite10Min = new Date(Date.now() - 10 * 60_000).toISOString();
+  // Limpa ofertas aprovadas que passaram de 60 minutos na fila sem disparo
+  const limite60Min = new Date(Date.now() - 60 * 60_000).toISOString();
   try {
     db.prepare(
       "UPDATE ofertas SET status = 'descartada' WHERE status = 'aprovada' AND COALESCE(NULLIF(aprovada_em, ''), criado_em) <= ?"
-    ).run(limite10Min);
+    ).run(limite60Min);
   } catch {
-    db.prepare("UPDATE ofertas SET status = 'descartada' WHERE status = 'aprovada' AND criado_em <= ?").run(limite10Min);
+    db.prepare("UPDATE ofertas SET status = 'descartada' WHERE status = 'aprovada' AND criado_em <= ?").run(limite60Min);
   }
 
   let ofertasColetadas = 0;
@@ -321,12 +321,21 @@ export async function executarCicloAutomacao(forcar = false, pularColetaRss = fa
       .slice(0, 3);
     const minMs = Math.max(0, cfg.jitter_min_seg) * 1000;
     const maxMs = Math.max(minMs, cfg.jitter_max_seg * 1000);
+    const destinosManual = (cfg.destinos_grupos || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
     for (let idx = 0; idx < aprovadas.length; idx++) {
       if (idx > 0 && maxMs > 0 && !op.modo_teste) {
         const espera = minMs + Math.floor(Math.random() * (maxMs - minMs + 1));
         await new Promise((res) => setTimeout(res, Math.min(espera, 45_000)));
       }
-      const r = await dispararOferta(aprovadas[idx].id);
+      const r =
+        destinosManual.length > 0
+          ? await dispararOfertaEmGrupos(aprovadas[idx].id, destinosManual, {
+              instancia: cfg.instancia_wa || undefined,
+            })
+          : await dispararOferta(aprovadas[idx].id);
       if (r?.ok) enviosFeitos++;
     }
     notas.push(`Disparos: ${enviosFeitos} (${op.modo_teste ? "simulacao" : "producao"})`);

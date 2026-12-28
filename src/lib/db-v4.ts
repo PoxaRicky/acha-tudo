@@ -115,28 +115,33 @@ export interface ConfigAutomacao {
   alerta_desconexao?: boolean;
 }
 
+function lerBool(chave: string, padrao: string): boolean {
+  const v = lerCfg(chave, padrao).trim().toLowerCase();
+  return v === "1" || v === "true";
+}
+
 export function getConfigAutomacao(): ConfigAutomacao {
   getDbV4();
   return {
-    ativo: lerCfg("auto_ativo", "0") === "1",
+    ativo: lerBool("auto_ativo", "0"),
     intervalo_minutos: Number(lerCfg("auto_intervalo_min", "5")) || 5,
-    disparar_aprovadas: lerCfg("auto_disparar_aprovadas", "1") === "1",
-    coletar_rss: lerCfg("auto_coletar_rss", "1") === "1",
-    checar_monitores: lerCfg("auto_checar_monitores", "0") === "1",
+    disparar_aprovadas: lerBool("auto_disparar_aprovadas", "1"),
+    coletar_rss: lerBool("auto_coletar_rss", "1"),
+    checar_monitores: lerBool("auto_checar_monitores", "0"),
     auto_aprovar_desconto_min: Number(lerCfg("auto_aprovar_desconto_min", "0")) || 0,
-    auto_aprovar_so_afiliado: lerCfg("auto_aprovar_so_afiliado", "1") === "1",
+    auto_aprovar_so_afiliado: lerBool("auto_aprovar_so_afiliado", "1"),
     destinos_grupos: lerCfg("auto_destinos_grupos", ""),
     instancia_wa: lerCfg("auto_instancia_wa", ""),
     ultimo_ciclo: lerCfg("auto_ultimo_ciclo", ""),
-    respeitar_silencio: lerCfg("auto_respeitar_silencio", "1") === "1",
+    respeitar_silencio: lerBool("auto_respeitar_silencio", "1"),
     janela_silencio_inicio: lerCfg("auto_silencio_ini", "23:00"),
     janela_silencio_fim: lerCfg("auto_silencio_fim", "08:00"),
-    variar_copy: lerCfg("auto_variar_copy", "1") === "1",
+    variar_copy: lerBool("auto_variar_copy", "1"),
     jitter_min_seg: Number(lerCfg("auto_jitter_min", "5")) || 5,
     jitter_max_seg: Number(lerCfg("auto_jitter_max", "15")) || 15,
     desconto_min_qualidade: Number(lerCfg("auto_desconto_min_qualidade", "0")) || 0,
     palavras_proibidas: lerCfg("auto_palavras_proibidas", ""),
-    exigir_imagem: lerCfg("auto_exigir_imagem", "0") === "1",
+    exigir_imagem: lerBool("auto_exigir_imagem", "0"),
   };
 }
 
