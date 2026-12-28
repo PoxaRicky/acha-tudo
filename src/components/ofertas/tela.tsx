@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Bot, Check, Layers, Play, Plus, RefreshCw, Search, SlidersHorizontal, Trash2 } from "lucide-react";
+import { Bot, Check, Layers, Play, Plus, RefreshCw, Search, Send, SlidersHorizontal, Trash2 } from "lucide-react";
 import { Foto } from "@/components/funil/cartao";
 import { ColarOferta } from "@/components/funil/colar";
 import { buscarNovas, LOJAS, nomeLoja, pedir, quando, reais } from "@/components/funil/comum";
@@ -155,6 +155,18 @@ export function TelaOfertas({ nichos, canais, colarInicial, ofertaInicial }: { n
       const r = await fetch(`/api/ofertas/${o.id}`, { method: "DELETE" });
       if (!r.ok) return { ok: false, texto: "Não consegui excluir a oferta." };
       return { ok: true, texto: "Oferta recusada e excluída." };
+    });
+
+  const dispararAgora = (o: OfertaNaTela) =>
+    fazer(o.id, async () => {
+      const r = await fetch(`/api/ofertas/${o.id}/disparar`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      const d = (await r.json().catch(() => ({}))) as { ok?: boolean; detalhe?: string; erro?: string };
+      if (!r.ok || d.ok === false) return { ok: false, texto: d.detalhe || d.erro || "Não consegui disparar agora." };
+      return { ok: true, texto: d.detalhe || "Oferta disparada no grupo!" };
     });
 
   const total = dados?.total;
@@ -367,7 +379,28 @@ export function TelaOfertas({ nichos, canais, colarInicial, ofertaInicial }: { n
                     )}
                   </span>
                 </button>
-                <div style={{ display: "flex", justifyContent: "flex-end", padding: "0 12px 6px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, padding: "0 12px 8px" }}>
+                  <button
+                    type="button"
+                    disabled={Boolean(ocupado)}
+                    onClick={() => dispararAgora(o)}
+                    title="Disparar oferta agora no grupo"
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 4,
+                      fontSize: 11,
+                      fontWeight: 700,
+                      padding: "4px 10px",
+                      borderRadius: 6,
+                      border: "none",
+                      background: "var(--acao)",
+                      color: "var(--acao-texto)",
+                      cursor: "pointer",
+                    }}
+                  >
+                    <Send className="h-3 w-3" /> Disparar
+                  </button>
                   <button
                     type="button"
                     disabled={Boolean(ocupado)}
@@ -379,7 +412,7 @@ export function TelaOfertas({ nichos, canais, colarInicial, ofertaInicial }: { n
                       gap: 4,
                       fontSize: 11,
                       fontWeight: 600,
-                      padding: "3px 8px",
+                      padding: "4px 8px",
                       borderRadius: 6,
                       border: "1px solid var(--linha)",
                       background: "transparent",

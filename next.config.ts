@@ -15,7 +15,6 @@ const nextConfig: NextConfig = {
   redirects: async () => [
     { source: "/funil", destination: "/ofertas", permanent: false },
     { source: "/pedagio", destination: "/atualizacoes", permanent: false },
-    { source: "/fila", destination: "/ofertas", permanent: false },
     { source: "/fila/redes", destination: "/redes/contas#regras", permanent: false },
     { source: "/redes/regras", destination: "/redes/contas#regras", permanent: false },
   ],
