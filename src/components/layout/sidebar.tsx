@@ -114,7 +114,7 @@ function Miolo({
       <div className="mn-marca">
         <Link href="/" onClick={aoEscolher} title={`versão ${versao}`}>
           <span className="mn-logo">{logoUrl ? <img src={logoUrl} alt="" /> : <AvatarLogo size={36} />}</span>
-          <strong className="mn-nome">{operacao || "pega-oferta"}</strong>
+          <strong className="mn-nome">{operacao || "Acha-Tudo"}</strong>
         </Link>
         {alternar && (
           <button type="button" className="mn-bot mn-nome" onClick={alternar} aria-label={solto ? "Deixar o menu sempre aberto" : "Recolher o menu"} title={solto ? "Deixar sempre aberto (⌘B)" : "Recolher (⌘B)"}>

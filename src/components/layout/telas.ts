@@ -4,6 +4,7 @@ import {
   Filter,
   Hammer,
   House,
+  Layers,
   LayoutGrid,
   Megaphone,
   MessageCircle,
@@ -48,6 +49,7 @@ export const MENU: Parte[] = [
     icone: PackageSearch,
     telas: [
       { href: "/ofertas", nome: "Todas", icone: LayoutGrid },
+      { href: "/fila", nome: "Esteira & Fila", icone: Layers },
       { href: "/quebra", nome: "Sala de quebra", icone: Hammer },
       { href: "/fontes", nome: "Fontes", icone: Radio },
       { href: "/cupons", nome: "Cupons", icone: Ticket },

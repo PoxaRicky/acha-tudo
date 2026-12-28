@@ -47,6 +47,10 @@ const APP_URL = (process.env.APP_URL || "http://127.0.0.1:3000").replace(/\/+$/,
 const ESPELHO_FILE = path.resolve(process.cwd(), ".espelho.json");
 const INSTANCIAS_FILE = path.resolve(process.cwd(), ".instancias.json");
 const CACHE_GRUPOS_TTL_MS = 5 * 60_000;
+const MIDIA_DIR = path.resolve(process.cwd(), "..", "..", "dados", "midia");
+interface EnvioRecente { id: string; key: Record<string, unknown>; jid: string; texto: string; tem_imagem: boolean; enviado_em: string; }
+const ultimosEnviadosPorGrupo = new Map<string, EnvioRecente[]>();
+function registrarEnvioRecente(jid: string, entry: EnvioRecente) { const lista = ultimosEnviadosPorGrupo.get(jid) || []; lista.unshift(entry); if (lista.length > 5) lista.length = 5; ultimosEnviadosPorGrupo.set(jid, lista); }
 
 /**
  * Segredo compartilhado com o painel (dados/segredo-interno na raiz do projeto).
@@ -1123,6 +1127,27 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
+    if (req.method === "GET" && rota === "/enviados") {
+      const jidParam = (urlObj.searchParams.get("jid") || "").trim();
+      const mensagens = jidParam ? ultimosEnviadosPorGrupo.get(jidParam) || [] : Array.from(ultimosEnviadosPorGrupo.values()).flat().slice(0, 5);
+      return responder(res, 200, { mensagens });
+    }
+
+    if (req.method === "POST" && rota === "/editar") {
+      const body = await lerJson(req);
+      const inst = resolverInstanciaParaEnvio(String(body.instancia || "").trim() || undefined);
+      if (!inst?.sock) return responder(res, 503, { erro: "WhatsApp desconectado." });
+      const jid = String(body.destino || "").trim();
+      const texto = String(body.texto || "").trim();
+      const key = body.key as { id?: string } | undefined;
+      if (!jid || !texto || !key?.id) return responder(res, 400, { erro: "Informe destino, texto e key." });
+      await inst.sock.sendMessage(jid, { edit: key as never, text: texto });
+      const lista = ultimosEnviadosPorGrupo.get(jid) || [];
+      const alvo = lista.find((m) => m.id === key.id);
+      if (alvo) alvo.texto = texto;
+      return responder(res, 200, { ok: true });
+    }
+
     if (req.method === "POST" && rota === "/enviar") {
       const body = await lerJson(req);
       const instParam = String(body.instancia || "").trim() || undefined;
@@ -1160,8 +1185,21 @@ const server = http.createServer(async (req, res) => {
         jid = achado || `${numero}@s.whatsapp.net`;
       }
 
+      const responderKey = body.responder_key as { id?: string } | undefined;
+      const responderTexto = String(body.responder_texto || "").trim();
       let sent;
-      if (imagemBase64) {
+      if (responderKey?.id) {
+        sent = await inst.sock.sendMessage(jid, { text: texto }, { quoted: { key: responderKey as never, message: { conversation: responderTexto || "Postagem anterior" } } });
+      } else if (imagemUrl.startsWith("/api/midia/")) {
+        try {
+          const nomeLocal = path.basename(imagemUrl).replace(/[^a-zA-Z0-9._-]/g, "");
+          const caminhoLocal = path.join(MIDIA_DIR, nomeLocal);
+          const buf = nomeLocal && fsSync.existsSync(caminhoLocal) ? await fs.readFile(caminhoLocal) : null;
+          sent = buf && buf.length > 200 ? await enviarComPrazo(inst, jid, { image: buf, caption: texto }) : await enviarComPrazo(inst, jid, { text: texto });
+        } catch {
+          sent = await enviarComPrazo(inst, jid, { text: texto });
+        }
+      } else if (imagemBase64) {
         try {
           const limpo = imagemBase64.replace(/^data:image\/\w+;base64,/, "");
           const buf = Buffer.from(limpo, "base64");
@@ -1182,6 +1220,9 @@ const server = http.createServer(async (req, res) => {
         }
       } else {
         sent = await enviarComPrazo(inst, jid, { text: texto });
+      }
+      if (sent?.key?.id) {
+        registrarEnvioRecente(jid, { id: sent.key.id, key: sent.key as unknown as Record<string, unknown>, jid, texto, tem_imagem: Boolean(imagemUrl || imagemBase64), enviado_em: new Date().toISOString() });
       }
       return responder(res, 200, { ok: true, id: sent?.key?.id || null, instancia: inst.id });
     }
