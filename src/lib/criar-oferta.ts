@@ -36,7 +36,7 @@ export async function criarOferta(b: { texto: string; marcaId?: string; fonteId?
     p.cupom,
     p.url_original,
     p.url_afiliado,
-    (espelhada ? "" : (b.imagem || "").trim()) || p.imagem_url,
+    p.imagem_url || (b.imagem || "").trim(),
     p.hash_dedup,
     b.aprovada ? "aprovada" : "nova",
     b.texto.trim(),

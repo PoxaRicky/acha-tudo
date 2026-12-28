@@ -24,6 +24,7 @@ import fsSync from "node:fs";
 import makeWASocket, {
   Browsers,
   DisconnectReason,
+  downloadMediaMessage,
   fetchLatestBaileysVersion,
   generateMessageIDV2,
   isJidGroup,
@@ -155,6 +156,7 @@ interface MsgCache {
   jid: string;
   texto: string;
   timestampMs: number;
+  imagemUrl?: string;
 }
 
 const logger = pino({ level: "silent" });
@@ -326,6 +328,7 @@ async function processarMensagemGrupoEspelhado(item: MsgCache) {
         disparar: false,
         origem_label: origemLabel,
         criado_em: criadoEm,
+        ...(item.imagemUrl ? { imagem_url: item.imagemUrl } : {}),
       }),
     }).catch(() => {});
   }
@@ -808,7 +811,22 @@ async function conectarInstancia(id = "principal", nome?: string) {
         };
         guardarNoHistorico(item);
         if (gruposEspelhados.has(jid)) {
-          processarMensagemGrupoEspelhado(item).catch(() => {});
+          (async () => {
+            const m = msg.message as Record<string, unknown> | undefined;
+            const imgMsg = m?.imageMessage || (m?.ephemeralMessage as { message?: { imageMessage?: unknown } } | undefined)?.message?.imageMessage || (m?.viewOnceMessage as { message?: { imageMessage?: unknown } } | undefined)?.message?.imageMessage;
+            if (imgMsg) {
+              try {
+                const buf = (await downloadMediaMessage(msg, "buffer", {})) as Buffer;
+                if (buf && buf.length > 800 && buf.length < 3_000_000) {
+                  await fs.mkdir(MIDIA_DIR, { recursive: true });
+                  const nomeArq = `wa_${msgId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 32)}.jpg`;
+                  await fs.writeFile(path.join(MIDIA_DIR, nomeArq), buf);
+                  item.imagemUrl = `/api/midia/${nomeArq}`;
+                }
+              } catch { /* segue com foto da loja */ }
+            }
+            await processarMensagemGrupoEspelhado(item);
+          })().catch(() => {});
         }
       }
     });

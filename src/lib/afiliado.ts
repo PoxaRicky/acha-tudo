@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { EnderecoBloqueado, fetchSeguro } from "./rede-segura";
-import type { Marca } from "./db";
+import { lerChave, type Marca } from "./db";
 import { produtoDoHtmlDaVitrineML } from "./vitrine-ml";
 
 export type LojaDetectada =
@@ -460,11 +460,18 @@ export function converterLinkAfiliado(
     ];
     for (const p of remover) u.searchParams.delete(p);
 
-    const amz = tagValida(marca.amazon_tag);
-    const ml = tagValida(marca.mercadolivre_tag);
-    const shp = tagValida(marca.shopee_id);
-    const ali = tagValida(marca.aliexpress_id);
-    const awin = tagValida(marca.awin_id);
+    const lojaPausada = (nome: string) => {
+      try {
+        return lerChave(`afiliado_pausado_${nome}`) === "1";
+      } catch {
+        return false;
+      }
+    };
+    const amz = lojaPausada("amazon") ? "" : tagValida(marca.amazon_tag);
+    const ml = lojaPausada("mercadolivre") ? "" : tagValida(marca.mercadolivre_tag);
+    const shp = lojaPausada("shopee") ? "" : tagValida(marca.shopee_id);
+    const ali = lojaPausada("aliexpress") ? "" : tagValida(marca.aliexpress_id);
+    const awin = lojaPausada("awin") ? "" : tagValida(marca.awin_id);
 
     if (loja === "amazon" && amz) {
       const m = urlExpandida.match(/(?:\/dp\/|\/gp\/product\/)([A-Z0-9]{10})/i);

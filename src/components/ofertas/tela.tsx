@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, Plus, RefreshCw, Search } from "lucide-react";
+import { Bot, Check, Layers, Play, Plus, RefreshCw, Search } from "lucide-react";
 import { Foto } from "@/components/funil/cartao";
 import { ColarOferta } from "@/components/funil/colar";
 import { buscarNovas, LOJAS, nomeLoja, pedir, quando, reais } from "@/components/funil/comum";
@@ -55,6 +55,8 @@ export function TelaOfertas({ nichos, canais, colarInicial, ofertaInicial }: { n
   const [colando, setColando] = useState(Boolean(colarInicial));
   const [ocupado, setOcupado] = useState("");
   const [aviso, setAviso] = useState<{ texto: string; ok: boolean } | null>(null);
+  const [pilotoAtivo, setPilotoAtivo] = useState<boolean | null>(null);
+  const [rodandoPiloto, setRodandoPiloto] = useState(false);
   const pedido = useRef(0);
   const versao = useRef("");
 
@@ -87,7 +89,42 @@ export function TelaOfertas({ nichos, canais, colarInicial, ofertaInicial }: { n
 
   useEffect(() => {
     if (colarInicial || ofertaInicial) window.history.replaceState(null, "", "/ofertas");
+    fetch("/api/automacao")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { config?: { ativo?: boolean } } | null) => {
+        if (d?.config) setPilotoAtivo(Boolean(d.config.ativo));
+      })
+      .catch(() => {});
   }, [colarInicial, ofertaInicial]);
+
+  async function alternarPiloto() {
+    const proximo = !pilotoAtivo;
+    setPilotoAtivo(proximo);
+    const r = await fetch("/api/automacao", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ativo: proximo }),
+    }).catch(() => null);
+    if (r?.ok) {
+      avisar(proximo ? "Robô de disparo ligado!" : "Robô de disparo pausado.");
+    }
+  }
+
+  async function rodarPilotoAgora() {
+    setRodandoPiloto(true);
+    try {
+      const r = await fetch("/api/automacao", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ forcar: true }),
+      });
+      const d = (await r.json().catch(() => ({}))) as { detalhe?: string };
+      avisar(d.detalhe || "Ciclo do robô concluído!");
+      await carregar();
+    } finally {
+      setRodandoPiloto(false);
+    }
+  }
 
   async function fazer(chave: string, acao: () => Promise<{ ok: boolean; texto: string } | void>) {
     setOcupado(chave);
@@ -109,6 +146,49 @@ export function TelaOfertas({ nichos, canais, colarInicial, ofertaInicial }: { n
     <>
       <Aviso texto={aviso?.texto ?? null} ok={aviso?.ok} aoFechar={() => setAviso(null)} />
       <div className="tela ot">
+        <div
+          className="chapa"
+          style={{
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: 12,
+            padding: "10px 16px",
+            marginBottom: 12,
+          }}
+        >
+          <div style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 13 }}>
+            <Bot className="h-4 w-4" style={{ color: pilotoAtivo ? "#16a34a" : "#78716c" }} />
+            <strong>Robô de Disparo:</strong>
+            <span style={{ fontWeight: 700, color: pilotoAtivo ? "#16a34a" : "#78716c" }}>
+              {pilotoAtivo ? "Ligado" : "Pausado"}
+            </span>
+            <button
+              type="button"
+              onClick={alternarPiloto}
+              className={`fn-bot ${pilotoAtivo ? "" : "is-forte"}`}
+              style={{ padding: "4px 12px", fontSize: 12 }}
+            >
+              {pilotoAtivo ? "Pausar robô" : "Ligar robô"}
+            </button>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <button
+              type="button"
+              disabled={rodandoPiloto}
+              onClick={rodarPilotoAgora}
+              className="fn-bot"
+              style={{ padding: "5px 12px", fontSize: 12 }}
+            >
+              <Play className="h-3.5 w-3.5" /> {rodandoPiloto ? "Disparando..." : "Rodar ciclo agora"}
+            </button>
+            <Link href="/fila" className="fn-bot" style={{ padding: "5px 12px", fontSize: 12 }}>
+              <Layers className="h-3.5 w-3.5" /> Esteira &amp; Fila
+            </Link>
+          </div>
+        </div>
+
         <div className="tela-topo">
           <button type="button" onClick={() => setColando(true)} className="fn-bot is-forte">
             <Plus className="h-4 w-4" /> Colar oferta

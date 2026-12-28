@@ -98,6 +98,7 @@ const LOJAS = [
 export default function MarcasPage() {
   const [marcas, setMarcas] = useState<Marca[]>([]);
   const [selecionada, setSelecionada] = useState<Marca | null>(null);
+  const [pausadas, setPausadas] = useState<string[]>([]);
   const [salvando, setSalvando] = useState(false);
   const [aviso, setAviso] = useState<string | null>(null);
 
@@ -204,7 +205,10 @@ export default function MarcasPage() {
   }
 
   const carregar = useCallback(async () => {
-    const res = await fetch("/api/marcas");
+    const [res, resPausa] = await Promise.all([
+      fetch("/api/marcas"),
+      fetch("/api/marcas/pausar").catch(() => null),
+    ]);
     const data = (await res.json()) as { marcas: Marca[] };
     const lista = data.marcas || [];
     setMarcas(lista);
@@ -212,7 +216,28 @@ export default function MarcasPage() {
       if (!atual) return lista[0] || null;
       return lista.find((m) => m.id === atual.id) || lista[0] || null;
     });
+    if (resPausa?.ok) {
+      const p = (await resPausa.json()) as { pausadas?: string[] };
+      setPausadas(p.pausadas || []);
+    }
   }, []);
+
+  async function alternarPausaLoja(lojaId: string, pausar: boolean) {
+    const res = await fetch("/api/marcas/pausar", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ loja: lojaId, pausada: pausar }),
+    });
+    if (res.ok) {
+      const d = (await res.json()) as { pausadas?: string[] };
+      setPausadas(d.pausadas || []);
+      setAviso(
+        pausar
+          ? `Afiliação pausada (seu ID continua salvo caso queira reativar).`
+          : `Afiliação reativada com o seu ID salvo!`
+      );
+    }
+  }
 
   useEffect(() => {
     carregar();
@@ -312,13 +337,54 @@ export default function MarcasPage() {
             <ul className="af-etiquetas">
               {LOJAS.map((l) => {
                 const tem = isTagReal(guardada[l.campo]);
+                const estaPausada = pausadas.includes(l.id);
                 return (
-                  <li key={l.id}>
-                    <button type="button" onClick={() => abrir(l.id)} className={tem ? "" : "is-vazia"}>
+                  <li key={l.id} style={{ position: "relative" }}>
+                    <button
+                      type="button"
+                      onClick={() => abrir(l.id)}
+                      className={!tem || estaPausada ? "is-vazia" : ""}
+                      style={estaPausada ? { opacity: 0.72 } : undefined}
+                    >
                       <img src={l.logo} alt="" />
                       <b>{l.nome}</b>
-                      <span>{tem ? guardada[l.campo] : "Sem comissão"}</span>
+                      <span>
+                        {!tem
+                          ? "Sem comissão"
+                          : estaPausada
+                          ? `Pausada (${guardada[l.campo]})`
+                          : guardada[l.campo]}
+                      </span>
                     </button>
+                    {tem && (
+                      <button
+                        type="button"
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          alternarPausaLoja(l.id, !estaPausada);
+                        }}
+                        title={
+                          estaPausada
+                            ? "Reativar afiliação desta loja (ID já está salvo)"
+                            : "Desativar temporariamente sem perder o ID salvo"
+                        }
+                        style={{
+                          position: "absolute",
+                          top: 8,
+                          right: 8,
+                          fontSize: 10,
+                          fontWeight: 700,
+                          padding: "3px 8px",
+                          borderRadius: 999,
+                          border: "1px solid rgba(0,0,0,0.12)",
+                          background: estaPausada ? "#fef3c7" : "#dcfce7",
+                          color: estaPausada ? "#92400e" : "#166534",
+                          cursor: "pointer",
+                        }}
+                      >
+                        {estaPausada ? "Reativar" : "Ativo · Pausar"}
+                      </button>
+                    )}
                   </li>
                 );
               })}
