@@ -1858,7 +1858,17 @@ export default function FilaPage() {
                         {col.id === "enviada" && (
                           <div className="flex w-full items-center justify-between text-[11px] text-tinta-3">
                             <span className="num font-semibold text-tinta-2">{o.cliques} cliques</span>
-                            <div className="flex items-center gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={acaoId === o.id}
+                                onClick={() => moverPara(o.id, "enviada")}
+                                title="Reenviar oferta no grupo"
+                                className="inline-flex h-8 items-center gap-1 rounded-[8px] border border-linha-forte bg-fundo px-2 text-[11px] font-semibold text-tinta-2 transition hover:border-fogo hover:text-fogo disabled:opacity-50"
+                              >
+                                <Send className="h-3 w-3" />
+                                <span>Reenviar</span>
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => abrirEdicaoOferta(o)}

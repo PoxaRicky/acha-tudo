@@ -8,6 +8,7 @@ import { rodadaDosPrecos } from "./lib/precos-vigiados";
 import { rodadaDaQuebra } from "./lib/quebra";
 import { rodadaDosPedidos } from "./lib/pedidos";
 import { copiaDoDia } from "./lib/copia";
+import { limparMidiaEHistoricoAntigo } from "./lib/limpeza-midia";
 import { ligarRelogio } from "./lib/relogios";
 import { religarLinksSemLoja } from "./lib/religar-links";
 import { getConfigAutomacao } from "./lib/db-v4";
@@ -70,5 +71,11 @@ ligarRelogio("whatsapp", 20 * S, 5 * MIN, async () => {
 // Ofertas que cairam por link (encurtador novo, vitrine do ML): tenta de novo e devolve pra esteira
 ligarRelogio("links", MIN, 10 * MIN, religarLinksSemLoja);
 
-// Copia do banco, uma por dia
-ligarRelogio("copia", 5 * MIN, 30 * MIN, copiaDoDia);
+// Copia do banco e limpeza automatica de midia/descartadas antigas (>7 dias)
+ligarRelogio("copia", 5 * MIN, 30 * MIN, async () => {
+  await copiaDoDia();
+  const { arquivosRemovidos, descartadasRemovidas } = limparMidiaEHistoricoAntigo();
+  if (arquivosRemovidos || descartadasRemovidas) {
+    console.log(`[limpeza] ${arquivosRemovidos} foto(s) antiga(s) e ${descartadasRemovidas} descartada(s) removidas`);
+  }
+});
