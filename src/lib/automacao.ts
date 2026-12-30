@@ -285,9 +285,13 @@ export async function executarCicloAutomacao(forcar = false, pularColetaRss = fa
     const shopeeApiDisp = Boolean(credenciaisShopee());
     const aprovadasBrutas = db
       .prepare(
-        "SELECT id, loja, url_afiliado, criado_em, captada_em, aprovada_em, fonte_id, origem_label FROM ofertas WHERE status = 'aprovada' ORDER BY COALESCE(NULLIF(aprovada_em, ''), NULLIF(captada_em, ''), criado_em) DESC LIMIT 30"
+        `SELECT o.id, o.loja, o.url_afiliado, o.criado_em, o.captada_em, o.aprovada_em, o.fonte_id, o.origem_label
+         FROM ofertas o
+         WHERE o.status = 'aprovada'
+           AND NOT EXISTS (SELECT 1 FROM envios e WHERE e.oferta_id = o.id AND e.status = 'enviado' AND e.criado_em >= ?)
+         ORDER BY COALESCE(NULLIF(o.aprovada_em, ''), NULLIF(o.captada_em, ''), o.criado_em) DESC LIMIT 30`
       )
-      .all() as unknown as Array<{
+      .all(new Date(Date.now() - 12 * 3600_000).toISOString()) as unknown as Array<{
         id: string;
         loja: string;
         url_afiliado: string;

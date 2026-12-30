@@ -279,7 +279,7 @@ async function mandarNoWhatsapp(destino: string, texto: string, foto: string, in
 export async function dispararOfertaEmGrupos(
   ofertaId: string,
   destinosBrutos: string[],
-  opcoes: { instancia?: string; mensagemCustom?: string; ignorarTravas?: boolean } = {}
+  opcoes: { instancia?: string; mensagemCustom?: string; ignorarTravas?: boolean; permitirDuplicado?: boolean } = {}
 ): Promise<ResultadoDisparo | null> {
   const db = getDb();
   const oferta = db.prepare("SELECT * FROM ofertas WHERE id = ?").get(ofertaId) as Oferta | undefined;
@@ -297,6 +297,7 @@ export async function dispararOfertaEmGrupos(
   const modoTeste = emModoTeste();
   let travados = 0;
   let fora = 0;
+  const janelaDedupIso = new Date(Date.now() - 12 * 3600_000).toISOString();
   for (const destino of destinos) {
     const trava = opcoes.ignorarTravas ? null : travaDoDestino(destino);
     if (trava) {
@@ -305,9 +306,46 @@ export async function dispararOfertaEmGrupos(
       continue;
     }
     const chave = `${oferta.id}::${destino}`;
-    if (!modoTeste && Date.now() - (enviosGrupoRecentes.get(chave) || 0) < 8000) {
+    const chaveHash = oferta.hash_dedup ? `hash:${oferta.hash_dedup}::${destino}` : "";
+    if (
+      !modoTeste &&
+      !opcoes.permitirDuplicado &&
+      (Date.now() - (enviosGrupoRecentes.get(chave) || 0) < 60_000 ||
+        (chaveHash && Date.now() - (enviosGrupoRecentes.get(chaveHash) || 0) < 60_000))
+    ) {
       resultados.push({ destino, ok: true, ignorado_duplicado: true });
       continue;
+    }
+    // Bloqueio persistente no banco: impede enviar a mesma oferta ou mesmo produto (hash_dedup) no mesmo grupo em 12h
+    if (!modoTeste && !opcoes.permitirDuplicado) {
+      const jaSaiu = db
+        .prepare(
+          `SELECT e.id FROM envios e
+           LEFT JOIN ofertas o ON o.id = e.oferta_id
+           WHERE e.destino = ? AND e.status = 'enviado' AND e.criado_em >= ?
+             AND (e.oferta_id = ? OR (o.hash_dedup != '' AND o.hash_dedup = ?))
+           LIMIT 1`
+        )
+        .get(destino, janelaDedupIso, oferta.id, oferta.hash_dedup || "") as { id: string } | undefined;
+      if (jaSaiu) {
+        try {
+          db.prepare("UPDATE grupo_esteira SET status = 'enviada', atualizado_em = ? WHERE oferta_id = ? AND jid = ?").run(
+            new Date().toISOString(),
+            oferta.id,
+            destino
+          );
+        } catch {
+          /* tabela opcional */
+        }
+        resultados.push({ destino, ok: true, ignorado_duplicado: true });
+        continue;
+      }
+    }
+    // Reserva o lock em memoria ANTES de qualquer await para evitar corrida simultanea entre relogios
+    if (!modoTeste) {
+      const agoraMs = Date.now();
+      enviosGrupoRecentes.set(chave, agoraMs);
+      if (chaveHash) enviosGrupoRecentes.set(chaveHash, agoraMs);
     }
     const canal = canalDoDestino(destino);
     const conexao = destino.startsWith(PREFIXO_CONEXAO)
@@ -322,18 +360,21 @@ export async function dispararOfertaEmGrupos(
     let r: Saida;
     if (modoTeste) r = { ok: true, detalhe: MSG_MODO_TESTE };
     else {
-      enviosGrupoRecentes.set(chave, Date.now());
       if (canal === "redes") r = await publicarOfertaNoBuffer(destino.slice(PREFIXO_BUFFER.length), info?.instancia || "", daqui, texto);
       else if (canal === "telegram") r = await postarNoTelegram(info?.instancia || "", destino.slice(PREFIXO_TELEGRAM.length), texto, oferta.imagem_url);
       else if (destino.startsWith(PREFIXO_CONEXAO)) r = conexao ? await enviarParaConexao(conexao, texto, oferta.imagem_url) : { ok: false, detalhe: "Essa conexão não existe mais.", nada: true };
       else r = await mandarNoWhatsapp(destino, texto, oferta.imagem_url, opcoes.instancia || "");
-      if (!r.ok) enviosGrupoRecentes.delete(chave);
+      if (!r.ok) {
+        enviosGrupoRecentes.delete(chave);
+        if (chaveHash) enviosGrupoRecentes.delete(chaveHash);
+      }
     }
     resultados.push({ destino, ok: r.ok, erro: r.ok ? undefined : r.detalhe });
     if (r.nada) {
       fora++;
       continue;
     }
+    const agoraIso = new Date().toISOString();
     db.prepare(
       "INSERT INTO envios (id, oferta_id, conexao_id, canal, destino, status, detalhe, mensagem, criado_em, msg_id, instancia) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
     ).run(
@@ -345,10 +386,21 @@ export async function dispararOfertaEmGrupos(
       modoTeste ? "simulado" : r.ok ? "enviado" : "erro",
       r.detalhe,
       texto,
-      new Date().toISOString(),
+      agoraIso,
       r.msg_id || "",
       r.instancia || (canal === "telegram" ? info?.instancia : "") || ""
     );
+    if (r.ok) {
+      try {
+        db.prepare("UPDATE grupo_esteira SET status = 'enviada', atualizado_em = ? WHERE oferta_id = ? AND jid = ?").run(
+          agoraIso,
+          oferta.id,
+          destino
+        );
+      } catch {
+        /* tabela opcional */
+      }
+    }
   }
 
   const enviados = resultados.filter((r) => r.ok && !r.ignorado_duplicado).length;
